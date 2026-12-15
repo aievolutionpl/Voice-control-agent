@@ -646,7 +646,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--text", help="task text")
     r.add_argument("--voice", action="store_true", help="listen on the microphone")
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
-    r.add_argument("--stt", help="speech-to-text spec, e.g. openai:gpt-4o-mini-transcribe")
+    r.add_argument("--stt", help="speech-to-text model, e.g. openrouter:elevenlabs/scribe-v2 or openai:gpt-4o-mini-transcribe")
     mode = r.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True, help="print commands, inject nothing (default)")
     mode.add_argument("--live", action="store_true", help="control the mouse and keyboard")

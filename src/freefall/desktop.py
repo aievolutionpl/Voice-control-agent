@@ -232,7 +232,8 @@ class Desktop:
             self.decision_hint.configure(text="Bez dodatkowego API" if policy == "local" else "Dodatkowe zapytania do modelu")
             self.decision_hint.pack(side="left", padx=8)
         self.key_box.configure(state="disabled" if busy or demo or vendor in {"ollama", "lmstudio"} else "normal")
-        self.mic.configure(state="disabled" if busy or demo else "normal")
+        self.mic.configure(text="Dyktuj · OpenRouter" if vendor == "openrouter" else "Dyktuj · OpenAI",
+                           state="disabled" if busy or demo else "normal")
         self.run.configure(state="disabled" if busy else "normal")
         self.cancel.configure(state="normal" if busy else "disabled")
         notice = "Model otrzyma obraz całego monitora i treść zadania także w symulacji."
@@ -275,10 +276,15 @@ class Desktop:
             if vendor != "openrouter":
                 return
         elif voice:
-            if not cfg.api_key("openai"):
-                messagebox.showinfo("Dyktowanie", "Podaj klucz w sekcji OpenAI lub ustaw OPENAI_API_KEY.")
+            stt_vendor, stt_model = split_spec(cfg.stt)
+            service = "OpenRouter" if stt_vendor == "openrouter" else "OpenAI"
+            if not cfg.api_key(stt_vendor):
+                messagebox.showinfo("Dyktowanie", f"Podaj klucz {service} lub ustaw {stt_vendor.upper()}_API_KEY.")
                 return
-            if not messagebox.askokcancel("Dyktowanie", "Wysłać jedną wypowiedź do OpenAI? Po pauzie zobaczysz tekst zadania."):
+            if not messagebox.askokcancel(
+                "Dyktowanie", f"Wysłać jedną wypowiedź do {service} ({stt_model})? "
+                "Transkrypcja może być płatna. Po pauzie sprawdź tekst zadania."
+            ):
                 return
         else:
             if cfg.decider == "jf" and not cfg.api_key("typesafe"):

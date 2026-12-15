@@ -48,6 +48,26 @@ def connections(app, network):
     assert key.url.path.endswith("/key") and catalog.url.path.endswith("/models")
     assert key.headers["authorization"] == "Bearer test-router" and "authorization" not in catalog.headers
 
+    async def microphone():
+        # One synthetic utterance and trailing silence at 16 kHz.
+        for _ in range(6):
+            yield b"\x00\x22" * 480, 16000
+        for _ in range(18):
+            yield bytes(960), 16000
+
+    assert "OpenRouter" in app.mic["text"]
+    network.side_effect = [httpx.Response(200, json={"text": "Otwórz Notatnik"})]
+    with patch("freefall.audio.mic_chunks", microphone), patch("tkinter.messagebox.askokcancel") as consent:
+        consent.return_value = False
+        app.mic.invoke()
+        assert "OpenRouter" in consent.call_args.args[1] and network.await_count == 2
+        consent.return_value = True
+        invoke(app, app.mic, "Sprawdź tekst")
+    assert app.task.get("1.0", "end-1c") == "Otwórz Notatnik" and not app.live.get()
+    request = network.await_args.args[0]
+    assert request.method == "POST" and request.url.path.endswith("/audio/transcriptions")
+    assert request.headers["authorization"] == "Bearer test-router"
+
     select(app.deciders, "JF · TypeSafe Jev")
     assert app.jf_box.winfo_ismapped() and "TypeSafe" in app.notice["text"]
     app.jf_box.insert(0, "test-jf")
@@ -61,7 +81,7 @@ def connections(app, network):
         app.run.invoke()
         warning.assert_called_once()
         assert "HTTPS" in warning.call_args.args[1] and app.stop is None
-    assert network.await_count == 2
+    assert network.await_count == 3 and "OpenAI" in app.mic["text"]
 
 
 def demo():

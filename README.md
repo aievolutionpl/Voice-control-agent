@@ -37,7 +37,7 @@ Tell your Windows PC what to do, by voice or text. A vision model reads the sele
 
 **Sprawdź API** checks the OpenRouter key, when supplied, and lists models accepting images and text. It sends no prompt or screenshot. A listed model may still require credits or additional access. Use **Pokaż plan** to test a real request.
 
-**Dyktuj · OpenAI** transcribes one utterance after confirmation. Review the text before starting. Dictation uses OpenAI separately and needs `OPENAI_API_KEY` when another provider is selected. For local-only use, type your task, choose a local model and leave decision checks on **Lokalnie**.
+**Dictation** transcribes one utterance after confirmation. Review the text before starting. With OpenRouter, **Dyktuj · OpenRouter** uses the same key and [Scribe v2](https://openrouter.ai/elevenlabs/scribe-v2) for speech. Other providers show **Dyktuj · OpenAI**, which requires an OpenAI key. Transcription can incur a separate charge. For local-only use, type your task, choose a local model and leave decision checks on **Lokalnie**.
 
 A custom server receives the system instructions, task and a JPEG through `POST /chat/completions`. It must accept image data URLs and return the requested command lines as text. Both streamed SSE and complete Chat Completions JSON responses are supported. See the [command format](src/freefall/brain/prompt.py).
 
@@ -76,7 +76,7 @@ Run these commands from the extracted directory. The first two diagnose the desk
 .\runtime\python.exe -I -m freefall.cli run --provider openrouter:google/gemini-3.1-flash-lite --decider local --dry-run --text "Describe the active window"
 ```
 
-Use `run --help` for `--voice`, `--display`, `--decider jf` and `--live`. The CLI keeps the `freefall` module, tool names and `FREEFALL_*` environment settings for compatibility.
+For OpenRouter microphone input, replace `--text "Describe the active window"` with `--voice --stt openrouter:elevenlabs/scribe-v2`. CLI voice mode can transcribe partial speech while you talk. Use `run --help` for `--display`, `--decider jf` and `--live`. The CLI keeps the `freefall` module, tool names and `FREEFALL_*` environment settings for compatibility.
 
 ## What changed in screen capture
 

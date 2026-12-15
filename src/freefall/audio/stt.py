@@ -1,11 +1,13 @@
 """Pluggable speech-to-text. Specs:
 
   openai:<model>      OpenAI /v1/audio/transcriptions (e.g. gpt-4o-mini-transcribe)
+  openrouter:<model>  OpenRouter JSON transcription (e.g. elevenlabs/scribe-v2)
   groq:<model>        any OpenAI-compatible transcription endpoint via base_urls
   fake:<text>         returns fixed text (tests)
 """
 from __future__ import annotations
 
+import base64
 import io
 import time
 import wave
@@ -15,6 +17,9 @@ import httpx
 
 from ..config import Config, split_spec
 from ..providers._http import client
+from ..providers.base import ProviderError
+
+DEFAULT_OPENROUTER_STT = "openrouter:elevenlabs/scribe-v2"
 
 
 class STT(Protocol):
@@ -58,6 +63,43 @@ class OpenAITranscription:
         return (resp.json().get("text") or "").strip()
 
 
+class OpenRouterTranscription(OpenAITranscription):
+    """Send an inline WAV. Leave language detection to the transcription model."""
+
+    def __init__(self, model: str, api_key: str | None, base_url: str):
+        if not model:
+            raise ValueError(f"OpenRouter STT requires a model, e.g. {DEFAULT_OPENROUTER_STT}")
+        super().__init__(model, api_key, base_url.rstrip("/"), vendor="openrouter")
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        from ..providers.openrouter import APP_TITLE, _authorization
+
+        headers = {"authorization": _authorization(self._key), "x-title": APP_TITLE}
+        data = base64.b64encode(pcm_to_wav(pcm, rate)).decode("ascii")
+        t0 = time.perf_counter()
+        try:
+            resp = await client(self.base_url).post(
+                f"{self.base_url}/audio/transcriptions",
+                headers=headers,
+                json={"model": self.model, "input_audio": {"data": data, "format": "wav"}},
+                timeout=httpx.Timeout(30.0),
+            )
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
+            raise ProviderError(f"OpenRouter STT connection failed ({type(exc).__name__}).") from None
+        finally:
+            self.last_ms = (time.perf_counter() - t0) * 1000
+        # Responses and request diagnostics can contain audio, secrets or account data.
+        if not resp.is_success:
+            raise ProviderError(f"OpenRouter STT returned HTTP {resp.status_code}.")
+        try:
+            result = resp.json()
+        except ValueError:
+            raise ProviderError("Invalid OpenRouter STT response.") from None
+        if not isinstance(result, dict) or result.get("error") is not None or not isinstance(result.get("text"), str):
+            raise ProviderError("Invalid OpenRouter STT response.")
+        return result["text"].strip()
+
+
 class FakeSTT:
     def __init__(self, text: str = ""):
         self.text = text
@@ -77,6 +119,8 @@ def make_stt(spec: str, config: Config) -> STT:
     vendor, model = split_spec(spec)
     if vendor == "fake":
         return FakeSTT(model)
+    if vendor == "openrouter":
+        return OpenRouterTranscription(model, config.api_key(vendor), config.base_url(vendor))
     if vendor in {"openai", "groq", "openai-compatible"}:
         return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor)
     raise ValueError(f"unknown STT {spec!r}")

@@ -12,7 +12,7 @@ Wersja testowa projektu [Freefall](https://github.com/walidboulanouar/freefall) 
 
 **Przerwanie zadania** — naciśnij Esc dwukrotnie w ciągu sekundy. Podczas sterowania sam ruch myszy lub klawisz również zatrzymuje zadanie, poza oknem potwierdzania. Jeśli takie okno pozostaje otwarte, wybierz „Nie”. Odmowa, brak odpowiedzi przez 60 sekund lub zmiana docelowego okna albo pola przy potwierdzaniu przerywa zadanie. Uruchomienie sterowania wymaga działającego monitora wejścia.
 
-**Dyktowanie** — przycisk „Dyktuj · OpenAI” wysyła jedną wypowiedź do transkrypcji OpenAI po potwierdzeniu. Mów po pojawieniu się napisu „Słucham…”. Po krótkiej pauzie sprawdź tekst przed uruchomieniem. Przy innym dostawcy modelu potrzebujesz osobnej zmiennej `OPENAI_API_KEY`. W ustawieniach prywatności Windows zezwól aplikacjom klasycznym na dostęp do mikrofonu.
+**Dyktowanie** — po wybraniu OpenRouter kliknij **Dyktuj · OpenRouter**. Ten sam klucz służy do transkrypcji przez model `elevenlabs/scribe-v2`. Przy pozostałych dostawcach przycisk **Dyktuj · OpenAI** korzysta z klucza OpenAI. Po potwierdzeniu aplikacja wysyła jedną wypowiedź do wybranej usługi. Transkrypcja może być dodatkowo płatna. Mów po pojawieniu się napisu „Słucham…”. Po krótkiej pauzie sprawdź tekst przed uruchomieniem. Do dyktowania przez OpenAI przy modelu innym niż OpenAI ustaw osobną zmienną `OPENAI_API_KEY`. W ustawieniach prywatności Windows zezwól aplikacjom klasycznym na dostęp do mikrofonu.
 
 ## Jak podłączyć model lub agenta
 
@@ -48,7 +48,7 @@ Po rozpakowaniu archiwum wykonaj poniższe polecenia w katalogu z plikiem EXE.
 .\runtime\python.exe -I -m freefall.cli run --provider ollama:gemma3 --decider local --text "Otwórz Notatnik"
 ```
 
-W CLI tryb rzeczywisty wymaga `--live`. Mikrofon obsługuje opcja `--voice`, a nagranie WAV opcja `--voice-file ścieżka.wav`. Zobacz `run --help` oraz [README](https://github.com/aievolutionpl/Voice-control-agent#powershell). CLI zapisuje przebieg w katalogu `runs` w bieżącym folderze.
+W CLI tryb rzeczywisty wymaga `--live`. Dla OpenRouter podaj `--voice --stt openrouter:elevenlabs/scribe-v2` zamiast `--text` i treści polecenia. W CLI również wstępne fragmenty wypowiedzi mogą trafiać do transkrypcji. Mikrofon obsługuje opcja `--voice`, a nagranie WAV opcja `--voice-file ścieżka.wav`. Zobacz `run --help` oraz [README](https://github.com/aievolutionpl/Voice-control-agent#powershell). CLI zapisuje przebieg w katalogu `runs` w bieżącym folderze.
 
 ## Uruchomienie ze źródeł i budowa paczki
 

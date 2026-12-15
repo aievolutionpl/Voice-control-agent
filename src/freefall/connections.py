@@ -37,6 +37,9 @@ class DesktopConfig(Config):
             decider = "structured:" + spec
         super().__init__(provider=spec, decider=decider, display=display,
                          runs_dir=str(Path.home() / ".freefall" / "runs"))
+        if split_spec(spec)[0] == "openrouter":
+            from .audio.stt import DEFAULT_OPENROUTER_STT
+            self.stt = DEFAULT_OPENROUTER_STT
         self._secret = secret
         self._jf_key = jf_key
         self._endpoint = agent_endpoint(endpoint) if endpoint else ""
