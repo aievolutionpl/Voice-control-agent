@@ -635,7 +635,7 @@ class Desktop:
         }
         note = notes.get(vendor, "Choose Auto for task-based routing, or Custom to enter a vision model ID.")
         if jev:
-            note += " Jev may receive text and images. In Auto, Jev can also select Fast."
+            note += " TypeSafe Jev may receive text and images. In Auto, Jev can also select Fast."
         self.model_note.configure(text=note)
         self.suggest_note.configure(text="Jev can suggest a shortcut from this text. Review it before running."
                                    if jev else "Matches short English or Polish requests locally. Enable Jev in Models for suggestions.")
