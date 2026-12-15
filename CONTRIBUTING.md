@@ -4,7 +4,7 @@ Thanks for helping. A few rules keep this project safe to run on people's machin
 
 ## Setup
 
-For Windows, follow the [PowerShell instructions](WINDOWS.md#uruchomienie-ze-źródeł-i-budowa-paczki). On macOS or Linux, use the commands below.
+For Windows, follow the [PowerShell instructions](WINDOWS.md#build-from-source). On macOS or Linux, use the commands below.
 
 ```bash
 uv venv --python 3.12 .venv
@@ -14,9 +14,9 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 
 ## Rules
 
-1. **Tests stay offline.** No network, no real screen injection. Use `providers/fake.py`, `decide/fake.py`, `httpx.MockTransport` and synthetic frames.
+1. **Tests stay offline.** Use synthetic screens and loopback fixtures. Never contact an external service or inject real input in CI. Use `providers/fake.py`, `decide/fake.py`, `httpx.MockTransport` and synthetic frames.
 2. **Dry-run stays the default.** Anything that injects input must go through `act/executor.py`, the safety gate and the kill switch.
-3. **No vendor SDKs.** Provider adapters use httpx directly and follow `providers/base.py` (`create(model, config)`, set `self.timing`, never put keys in errors).
+3. **No vendor SDKs.** API adapters use httpx directly. The optional ChatGPT adapter launches the official Codex CLI in a dedicated profile. Follow `providers/base.py` (`create(model, config)`, set `self.timing`, never put keys in errors).
 4. **No remote telemetry or analytics,** ever. Local JSONL only.
 5. **Pin exact versions** for any new dependency and explain why it is needed.
 6. **No secrets in code, tests, fixtures or git history.**

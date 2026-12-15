@@ -87,6 +87,7 @@ class SafetyGate:
         confirm: Callable[[Command, Verdict], Awaitable[bool]] | None = None,
         live: bool = False,
         windows: bool = False,
+        confirm_every: bool = False,
     ):
         self.decider = decider
         self.fallback = LocalDecider()
@@ -97,6 +98,7 @@ class SafetyGate:
         self.confirm = confirm
         self.live = live
         self.windows = windows
+        self.confirm_every = confirm_every
         self.held: set[str] = set()
 
     def rule_check(self, cmd: Command) -> Verdict | None:
@@ -170,6 +172,8 @@ class SafetyGate:
         v = self.rule_check(cmd)
         if v is not None and v.action == "deny":
             return v
+        if self.confirm_every and v is None and cmd.verb in CHECK_VERBS | {"move", "scroll", "hold"}:
+            return Verdict("confirm", "manual approval for each action")
         if v is None and self.needs_risk_check(cmd):
             score, ms, backend = await self.risk(cmd, frame, context)
             if score is not None and score >= self.threshold:

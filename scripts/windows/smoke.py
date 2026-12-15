@@ -10,8 +10,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 
-def invoke(app, button, status):
-    button.invoke()
+def invoke(app, start, status):
+    start()
     assert app.stop is not None
     deadline = time.monotonic() + 30
     while app.stop is not None and time.monotonic() < deadline:
@@ -31,7 +31,8 @@ def connections(app, network):
         box.event_generate("<<ComboboxSelected>>")
         app.root.update()
 
-    select(app.choices, "OpenRouter")
+    app.show("Models")
+    select(app.provider_choice, "OpenRouter")
     assert app.check.winfo_ismapped() and not app.address.winfo_ismapped()
     app.key_box.insert(0, "test-router")
     model = {"id": "test/vision", "architecture": {
@@ -40,8 +41,8 @@ def connections(app, network):
         httpx.Response(200, json={"data": {}}),
         httpx.Response(200, json={"data": [model, {"id": "test/text"}]}),
     ]
-    log = invoke(app, app.check, "Klucz poprawny")
-    assert "Klucz poprawny" in log and "test-router" not in log
+    log = invoke(app, app.check.invoke, "Key valid")
+    assert "Key valid." in log and "test-router" not in log
     assert tuple(app.model_box["values"]) == ("test/vision",)
     key, catalog = (call.args[0] for call in network.await_args_list)
     assert key.method == catalog.method == "GET"
@@ -55,33 +56,56 @@ def connections(app, network):
         for _ in range(18):
             yield bytes(960), 16000
 
-    assert "OpenRouter" in app.mic["text"]
-    network.side_effect = [httpx.Response(200, json={"text": "Otwórz Notatnik"})]
+    select(app.profiles, "Custom")
+    select(app.model_box, "test/vision")
+    app.show("Task")
+    network.side_effect = [httpx.Response(200, json={"text": "Open Notepad"})]
     with patch("freefall.audio.mic_chunks", microphone), patch("tkinter.messagebox.askokcancel") as consent:
         consent.return_value = False
         app.mic.invoke()
-        assert "OpenRouter" in consent.call_args.args[1] and network.await_count == 2
+        assert "openrouter:elevenlabs/scribe-v2" in consent.call_args.args[1] and network.await_count == 2
         consent.return_value = True
-        invoke(app, app.mic, "Sprawdź tekst")
-    assert app.task.get("1.0", "end-1c") == "Otwórz Notatnik" and not app.live.get()
+        invoke(app, app.mic.invoke, "Review draft")
+    assert app.task.get("1.0", "end-1c") == "Open Notepad" and not app.live.get()
     request = network.await_args.args[0]
     assert request.method == "POST" and request.url.path.endswith("/audio/transcriptions")
     assert request.headers["authorization"] == "Bearer test-router"
 
-    select(app.deciders, "JF · TypeSafe Jev")
-    assert app.jf_box.winfo_ismapped() and "TypeSafe" in app.notice["text"]
+    app.show("Models")
+    select(app.deciders, "TypeSafe Jev")
+    assert app.jf_box.winfo_ismapped() and app.jf_box.instate(["!disabled"])
+    assert "TypeSafe" in app.model_note["text"]
     app.jf_box.insert(0, "test-jf")
     assert app.jf_box["show"] and app.key_box.get() == "test-router"
-    select(app.choices, "Własny agent")
-    assert not app.check.winfo_ismapped() and not app.jf_box.winfo_ismapped()
+    select(app.provider_choice, "Custom agent")
+    assert not app.check.winfo_ismapped() and app.jf_box.instate(["disabled"])
     assert app.address.winfo_ismapped() and not app.key_box.get()
     app.address.delete(0, "end")
     app.address.insert(0, "http://agent.invalid/v1")
+    app.show("Task")
     with patch("tkinter.messagebox.showerror") as warning:
         app.run.invoke()
         warning.assert_called_once()
         assert "HTTPS" in warning.call_args.args[1] and app.stop is None
-    assert network.await_count == 3 and "OpenAI" in app.mic["text"]
+    app.show("Models")
+    select(app.provider_choice, "ChatGPT via Codex")
+    assert app.login.winfo_ismapped() and app.account.winfo_ismapped()
+    with patch("freefall.providers.codex.login_status", return_value="chatgpt") as login:
+        log = invoke(app, app.account.invoke, "Connected")
+        login.assert_awaited_once()
+        assert "Signed in with ChatGPT" in log
+    assert network.await_count == 3
+    # The transcription can arrive after Realtime proposes a clearer task.
+    app.output.events.put(("proposal", "Open File Explorer"))
+    app.output.events.put(("user", "Could you open it?"))
+    deadline = time.monotonic() + 2
+    while not app.last_phrase and time.monotonic() < deadline:
+        app.root.update()
+        time.sleep(0.01)
+    app.refresh()
+    app.draft.invoke()
+    assert app.text() == "Open File Explorer" and not app.live.get()
+    assert app.make_job("run").kind == "shortcut"
 
 
 def demo():
@@ -107,7 +131,10 @@ def demo():
         patch.object(interrupt, "UserInputMonitor") as monitor,
         patch.object(quartz, "DryRunBackend", return_value=simulated),
         patch.object(windows, "WindowsBackend", side_effect=AssertionError("Live input")) as live,
+        patch("freefall.quick_actions.WindowsBackend", live),
+        patch("freefall.quick_actions.UserInputMonitor", monitor),
         patch("httpx.AsyncClient.send", side_effect=AssertionError("Network access")) as network,
+        patch("tkinter.messagebox._show", side_effect=AssertionError("Unexpected dialog")) as dialog,
     ):
         monitor.return_value.start.return_value.error = None
         root = tk.Tk()
@@ -116,12 +143,23 @@ def demo():
             root.update()
             assert app.model.get() == "demo" and not app.live.get()
             assert app.control.instate(["disabled"])
-            log = invoke(app, app.run, "Zakończono")
-            assert "Demo zakończone" in log
+            log = invoke(app, app.run.invoke, "Previewed")
+            assert "Demo complete" in log
             assert {"mouse_down", "mouse_up", "unicode"} <= {event.kind for event in simulated.posted}
+            app.toggle_mini()
+            root.update()
+            assert app.compact and app.bar.winfo_ismapped() and not app.body.winfo_ismapped()
+            app.toggle_mini()
+            root.update()
+            assert not app.compact and app.body.winfo_ismapped() and not app.bar.winfo_ismapped()
+            app.show("Shortcuts")
+            app.tiles["explorer"].invoke()
+            log = invoke(app, lambda: app.start("shortcut"), "Previewed")
+            assert "File Explorer" in log and "No keys were sent" in log
             network.assert_not_called()
             connections(app, network)
             live.assert_not_called()
+            dialog.assert_not_called()
             monitor.return_value.start.return_value.stop.assert_called_once()
         finally:
             root.destroy()

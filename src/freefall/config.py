@@ -59,6 +59,10 @@ class Config:
     decider: str = "openai:gpt-6-luna"
     dry_run: bool = True
 
+    windows_hints: bool = False
+    confirm_every: bool = False
+    router_budget_usd: float = 0.0
+
     # capture
     max_edge: int = 1280
     fps: float = 4.0
@@ -169,8 +173,11 @@ def _coerce(current: Any, raw: str) -> Any:
     return raw
 
 
-def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
+def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None, *,
+                local_checks: bool = False) -> Config:
     cfg = Config()
+    if local_checks:
+        cfg.decider = "local"
     paths = [Path(path)] if path else CONFIG_PATHS
     for p in paths:
         if p.is_file():

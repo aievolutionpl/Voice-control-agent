@@ -5,8 +5,7 @@ import json
 import os
 from dataclasses import asdict
 
-import httpx
-
+from ._http import client
 from .base import Frame, Message, ProviderError, StreamTiming
 
 
@@ -52,41 +51,66 @@ class OpenAIResponses:
         if tools:
             body["tools"] = [{"type": "function", **asdict(t)} for t in tools]
         key = self.api_key or os.environ["OPENAI_API_KEY"]
-        async with httpx.AsyncClient(timeout=60) as client:
-            async with client.stream(
-                "POST",
-                f"{self.base_url}/responses",
-                headers={"Authorization": f"Bearer {key}"},
-                json=body,
-            ) as response:
-                self.timing.mark_headers()
-                response.raise_for_status()
-                async for line in response.aiter_lines():
-                    if not line.startswith("data:"):
+        if self.model.startswith("gpt-6"):
+            body["reasoning"] = {"effort": "low"}
+        # Progress messages may contain provisional command lines. Match deltas
+        # to their own item even when multiple output items are interleaved.
+        by_id, by_index = {}, {}
+        skipped = has_text = False
+        async with client(self.base_url).stream(
+            "POST",
+            f"{self.base_url}/responses",
+            headers={"Authorization": f"Bearer {key}"},
+            json=body,
+        ) as response:
+            self.timing.mark_headers()
+            response.raise_for_status()
+            async for line in response.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                event = json.loads(data)
+                kind = event["type"]
+                if kind == "response.output_item.added":
+                    item = event["item"]
+                    if item.get("type") == "message" or "phase" in item:
+                        final = item.get("phase") in (None, "final_answer")
+                        if item.get("id") is not None:
+                            by_id[item["id"]] = final
+                        if event.get("output_index") is not None:
+                            by_index[event["output_index"]] = final
+                        skipped |= not final
+                elif kind == "response.output_text.delta":
+                    matches = (by_id.get(event.get("item_id")), by_index.get(event.get("output_index")))
+                    # Older Responses streams have no phase metadata. After
+                    # commentary, accept only text linked to a final message.
+                    phase = event.get("phase")
+                    if (phase not in (None, "final_answer") or False in matches
+                            or (skipped and True not in matches and phase != "final_answer")):
+                        skipped = True
                         continue
-                    data = line[5:].strip()
-                    if data == "[DONE]":
-                        self.timing.mark_done()
-                        return
-                    event = json.loads(data)
-                    kind = event["type"]
-                    if kind == "response.output_text.delta":
-                        self.timing.mark_token()
-                        yield event["delta"]
-                    elif kind == "response.completed":
-                        self.timing.mark_done()
-                        usage = event["response"].get("usage") or {}
-                        self.timing.input_tokens = usage.get("input_tokens")
-                        self.timing.output_tokens = usage.get("output_tokens")
-                        return
-                    elif kind in (
-                        "error",
-                        "response.failed",
-                        "response.incomplete",
-                        "response.refusal.done",
-                    ):
-                        raise ProviderError(f"OpenAI Responses: {kind}")
+                    has_text |= bool(event["delta"].strip())
+                    self.timing.mark_token()
+                    yield event["delta"]
+                elif kind == "response.completed":
+                    usage = event["response"].get("usage") or {}
+                    self.timing.input_tokens = usage.get("input_tokens")
+                    self.timing.output_tokens = usage.get("output_tokens")
+                    break
+                elif kind in (
+                    "error",
+                    "response.failed",
+                    "response.incomplete",
+                    "response.refusal.done",
+                ):
+                    raise ProviderError(f"OpenAI Responses: {kind}")
+            else:
                 raise ProviderError("Responses stream ended prematurely")
+            if skipped and not has_text:
+                raise ProviderError("OpenAI Responses returned no final answer.")
+            self.timing.mark_done()
 
 
 def create(model, config):

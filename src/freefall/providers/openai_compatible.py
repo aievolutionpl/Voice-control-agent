@@ -60,6 +60,12 @@ class OpenAICompatibleProvider:
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
         return build_payload(self.model, messages, images, max_tokens)
 
+    def _start_request(self) -> None:
+        """Optional provider check before starting HTTP."""
+
+    def _finish_request(self, usage: dict) -> None:
+        """Receive the last usage report once, including on failure or cancellation."""
+
     def _error(self, error) -> ProviderError:
         # Some providers include raw upstream responses and account metadata.
         # Only the human-readable message belongs in the local task log.
@@ -102,35 +108,39 @@ class OpenAICompatibleProvider:
     ) -> AsyncIterator[str]:
         if not self.base_url:
             raise ProviderError(f"no base URL for {self.vendor}")
-        self.timing = StreamTiming()
+        timing = self.timing = StreamTiming()
         has_text = False
+        usage = {}
         events = sse_json(
             f"{self.base_url}/chat/completions",
             headers=self.headers(),
             payload=self.payload(messages, images, max_tokens),
-            timing=self.timing,
+            timing=timing,
             base_url=self.base_url,
             require_done=self.vendor == "openrouter",
             chat_completions=True,
         )
+        self._start_request()
         try:
             async with aclosing(events):
                 async for ev in events:
+                    if isinstance(ev.get("usage"), dict):
+                        usage = ev["usage"]
+                        timing.input_tokens = usage.get("prompt_tokens")
+                        timing.output_tokens = usage.get("completion_tokens")
                     text = self._text(ev)
-                    usage = ev.get("usage")
-                    if isinstance(usage, dict):
-                        self.timing.input_tokens = usage.get("prompt_tokens")
-                        self.timing.output_tokens = usage.get("completion_tokens")
                     if text:
                         has_text = has_text or bool(text.strip())
-                        self.timing.mark_token()
+                        timing.mark_token()
                         yield text
         except (httpx.HTTPError, httpx.InvalidURL) as exc:
             raise ProviderError(f"{self.vendor} connection failed ({type(exc).__name__}).") from None
+        finally:
+            self._finish_request(usage)
         if not has_text:
             hint = " Choose a model that accepts images and returns text." if images else ""
             raise ProviderError(f"{self.vendor}: Model returned no text.{hint}")
-        self.timing.mark_done()
+        timing.mark_done()
 
 
 def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompatibleProvider:

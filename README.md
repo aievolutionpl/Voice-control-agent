@@ -1,59 +1,98 @@
-![Voice-control-agent surrounded by a team of little cursor agents](assets/voice-control-agent.png)
+![Voice-control-agent with a team of cursor agents](assets/voice-control-agent.png)
 
 [![Windows build and tests](https://github.com/aievolutionpl/Voice-control-agent/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/aievolutionpl/Voice-control-agent/actions/workflows/windows.yml)
-[![License MIT](https://img.shields.io/badge/license-MIT-3264de)](LICENSE)
-**[Instrukcja po polsku](WINDOWS.md)** · [Connect an agent](#connect-an-agent-over-mcp) · [Safety](SECURITY.md)
+[![MIT license](https://img.shields.io/badge/license-MIT-3264de)](LICENSE)
+[**Get the Windows build**](https://github.com/aievolutionpl/Voice-control-agent/actions/workflows/windows.yml?query=branch%3Amain) · [Setup guide](WINDOWS.md) · [Connect an agent](#connect-an-agent-over-mcp) · [Privacy](SECURITY.md)
 
 # Voice-control-agent
 
-Tell your Windows PC what to do, by voice or text. A vision model reads the selected monitor and proposes mouse and keyboard actions. Preview them first. When you're ready, you can give the app control for one task.
+**One voice. Many agents. One desktop.**
 
-**Windows 10 and 11 x64** · Portable ZIP · Polish desktop interface · English command log
+Talk through a task, ask a model to read a window, or trigger a Windows shortcut in a single step. You can preview the proposed input, ask for a second opinion and decide when the agent may use your mouse and keyboard.
+
+Windows 10 and 11 x64 · Portable preview · English interface · English and Polish shortcut recognition
 
 ## Try it in a minute
 
-1. Open [Windows builds](https://github.com/aievolutionpl/Voice-control-agent/actions/workflows/windows.yml?query=branch%3Amain). Choose a successful **main** run and download **Voice-control-agent-Windows-x64** under **Artifacts**. GitHub requires sign-in.
-2. Extract the download and the ZIP inside. Keep `runtime` next to **Voice-control-agent.exe**. This preview is unsigned. No Python installation or admin rights are required.
-3. Launch the EXE and click **Uruchom demo**. It captures your screen locally, then simulates a fixed sequence of actions. No API key, network call or real input is involved.
-4. To try a model, open a blank Notepad window, choose a provider and enter *Type “Hello” in Notepad without saving.* Click **Pokaż plan**. The app minimizes while the model works.
+1. Sign in to GitHub, open the latest successful [Windows build on main](https://github.com/aievolutionpl/Voice-control-agent/actions/workflows/windows.yml?query=branch%3Amain) and download **Voice-control-agent-Windows-x64** under **Artifacts**.
+2. Extract the artifact and the ZIP inside. Open **Voice-control-agent.exe** with the `runtime` folder beside it. This preview is unsigned. Python is bundled.
+3. Select **Run demo**. The app captures one display locally and simulates a fixed task. It needs no account or network access.
+4. Open **Shortcuts**, choose **File Explorer** and click **Preview**. To actually send Win+E, choose **Run shortcut** and confirm.
 
-> **Screen privacy** — Outside the offline demo, even a preview sends the task and the entire selected monitor to your configured model. Close private windows first. Remote providers may charge for requests.
+<p align="center">
+  <img src="assets/windows-demo.png" width="48%" alt="Task panel showing the completed offline demo">
+  <img src="assets/windows-shortcuts.png" width="48%" alt="Six quick actions with a File Explorer preview">
+</p>
 
-<details>
-<summary>Desktop preview · completed offline demo</summary>
+## Connect your first model
 
-![Polish desktop interface showing the simulated move, click and typing commands](assets/windows-demo.png)
+Open **Models** and pick one connection. Start with **Local rules** for action checks.
 
-</details>
-
-## Choose a model
-
-| Desktop option | How to connect |
+| Connection | What you need |
 | --- | --- |
-| **OpenRouter** | Enter an [OpenRouter key](https://openrouter.ai/keys) or set `OPENROUTER_API_KEY`. Click **Sprawdź API** and choose a vision model. The starting model is `google/gemini-3.1-flash-lite`. |
-| **OpenAI**, **Google Gemini**, **Anthropic** | Enter a provider key and the ID of an image-capable model available to your account. |
-| **Ollama**, **LM Studio** | Start the local server, load a vision model and enter its exact ID. For example, use `gemma3` with Ollama. |
-| **Własny agent** | Use a trusted OpenAI-compatible Chat Completions server. Enter the model ID, the API base URL such as `http://localhost:8000/v1` and an optional dedicated key. Remote URLs require HTTPS. |
+| **OpenRouter** | Enter an [OpenRouter key](https://openrouter.ai/keys) and choose **Check API**. Leave routing on **Auto** or choose **Custom** to pick a vision model from the catalog. The same key works for dictation. |
+| **ChatGPT via Codex** | Install the [official Codex CLI](https://developers.openai.com/codex/cli/), then use **Sign in with ChatGPT** and **Check sign-in**. Requires a plan with Codex access. Leave the model at `default` to use your account's default. [Setup and sign-out](WINDOWS.md#chatgpt-via-codex). |
+| **OpenAI**, **Google Gemini**, **Anthropic** | Enter a key from that provider. Choose a profile or specify an image-capable model ID available to your account. |
+| **Ollama**, **LM Studio** | Start the local server with a vision model. Enter the loaded model ID, such as `gemma3` for Ollama. |
+| **Custom agent** | Enter a trusted Chat Completions base URL such as `http://localhost:8000/v1`, a model ID and an optional dedicated key. Remote servers require HTTPS. [Protocol](WINDOWS.md#custom-agent). |
 
-**Sprawdź API** checks the OpenRouter key, when supplied, and lists models accepting images and text. It sends no prompt or screenshot. A listed model may still require credits or additional access. Use **Pokaż plan** to test a real request.
+**Check API** fetches OpenRouter metadata and validates a supplied key. **Test vision** sends a generated color sample to your selected model and reports the response time. It uses one model call and can incur a charge. Neither check captures your desktop.
 
-**Dictation** transcribes one utterance after confirmation. Review the text before starting. With OpenRouter, **Dyktuj · OpenRouter** uses the same key and [Scribe v2](https://openrouter.ai/elevenlabs/scribe-v2) for speech. Other providers show **Dyktuj · OpenAI**, which requires an OpenAI key. Transcription can incur a separate charge. For local-only use, type your task, choose a local model and leave decision checks on **Lokalnie**.
+> [!IMPORTANT]
+> **Preview plan** with a vision model shares the entire selected display and task with that model. Close private windows first. **Allow input once** grants control for one new run. The agent reads the current screen again, so its actions may differ from a preview.
 
-A custom server receives the system instructions, task and a JPEG through `POST /chat/completions`. It must accept image data URLs and return the requested command lines as text. Both streamed SSE and complete Chat Completions JSON responses are supported. See the [command format](src/freefall/brain/prompt.py).
+Try opening a blank Notepad window. In **Task**, choose its display, type *Type “Hello” in the empty document and leave it unsaved*, then select **Preview plan**. Review **Activity** before enabling input.
 
-## Decide how much control to give
+## How the app picks a model
 
-In **Ocena decyzji**, choose how to assess actions. Local rules run first. **Lokalnie** is the desktop default and needs no extra API. **JF · TypeSafe Jev** uses a separate key (`TYPESAFE_API_KEY`) and can send images to TypeSafe. **Model agenta** asks the selected model for a structured decision and may incur extra charges.
+Exact shortcuts run locally. For other desktop requests, **Auto** uses the task wording to select one model before screen analysis. The choice appears below your task and stays within your provider. Use a fixed profile for predictable behavior or **Custom** to pin an exact ID.
 
-To let the agent act, select **Steruj myszą i klawiaturą**, click **Wykonaj** and confirm. One task controls the foreground desktop at a time. Live control resets after each start. The model plans again for the current screen, so actions may differ from the preview.
+| Profile | Typical request | OpenAI and OpenRouter default |
+| --- | --- | --- |
+| **Fast** | “Scroll down.” Short navigation, image edge up to 1,024 px. | `gpt-6-luna` |
+| **Balanced** | “Read the status message in this window.” Everyday desktop work. | `gpt-6.1-terra` |
+| **Precision** | “Compare the last two columns in this spreadsheet.” Multi-step or sensitive tasks. | `gpt-6.2-sol` |
 
-**Press Esc twice within one second to stop.** Moving the mouse or pressing a key also interrupts live control outside confirmation dialogs. Review each prompt carefully. Automated checks can miss mistakes and malicious instructions on screen.
+OpenRouter uses the `openai/` prefix. [See the routing rules and Gemini and Anthropic presets](src/freefall/routing.py). These are recommendations based on the task, with no claim of a benchmark winner. Availability and price depend on your account.
+
+The Windows client skips unchanged frames, briefly increases capture frequency after input and can include native control positions to guide the model. **Controls** lets you tune capture rate, image size, time and turn limits. For small labels, try a larger image before switching models.
+
+### Quick actions and Jev
+
+**Shortcuts** supports Show desktop, Switch window, File Explorer, New tab, Find and Address bar. An exact request like *Open a new tab* also takes this path in **Task** with a connected provider. It needs no screenshot or planning request.
+
+- **Local rules** is the default. Exact matches and basic checks stay on the device.
+- **TypeSafe Jev** uses `TYPESAFE_API_KEY` or the Jev field in **Models**. Under **Shortcuts → Suggest**, an ambiguous request can be sent as text for a choice among the six shortcuts. Review the selection before running it. During vision tasks, Jev checks can receive screenshots.
+- **Agent model** asks your selected provider for structured decisions. It can add latency and cost.
+
+**Team plan** selects two roles from Research, Browser, Office and Developer. They review the task in parallel. A supervisor merges their suggestions. All three calls use the selected model and text only. The team has no screen access or input control. Try the offline sample in Demo mode.
+
+## Talk and stay in control
+
+<p align="center">
+  <img src="assets/windows-talk.png" width="48%" alt="Talk panel with Realtime voice options and local transcription">
+  <img src="assets/windows-controls.png" width="48%" alt="Controls for capture quality, time, cost, consent and local history">
+</p>
+
+| Mode | How it works |
+| --- | --- |
+| **Dictate** | Speak once and edit the resulting task before starting. |
+| **Talk → OpenAI Realtime** | Have a continuous conversation, interrupt by speaking and choose a voice. Requires a separate OpenAI API key. Audio and transcription are billed through the API even if you have ChatGPT. |
+| **Talk → Selected model** | Speak in turns with your chosen provider. Windows reads replies aloud. The microphone pauses during playback. Use OpenRouter transcription, an OpenAI API key or [local whisper.cpp](WINDOWS.md#local-transcription). |
+
+Select **Mini** to keep Dictate, Talk, Mute and Stop above your other windows. Conversations have no desktop access. Stop the conversation and select **Use proposed task** or **Use last request** to move a draft into **Task**.
+
+**Press Esc twice within one second to stop desktop actions.** During live control, moving the mouse or pressing a key also interrupts input outside confirmation dialogs. Enable **Ask before every pointer or keyboard action** for closer supervision. A display selection limits capture. Keyboard shortcuts can still affect any foreground window.
+
+For OpenRouter, set a planner spending threshold in **Controls**. The app stops before the next planner request when reported cost reaches the threshold or cost data is missing. A single call can exceed it. Other services, speech, team planning and decision checks are billed separately.
+
+**Save settings** keeps preferences on this PC. Keys entered in the app, custom URLs, live consent and the spending threshold stay session-only. Optional recent tasks are separate from local run logs. See [data storage and security](SECURITY.md) before working with private information.
 
 ## Connect an agent over MCP
 
-The bundled [MCP server](src/freefall/mcp/__init__.py) works over stdio. On Windows it runs an independent **dry-run** session. Your agent can inspect a screen and test plans. Live mouse and keyboard control stays in the desktop app and CLI.
+The bundled [MCP server](src/freefall/mcp/__init__.py) uses stdio. On Windows it runs an independent dry-run session. An external client can request observations and simulate tasks. Live input remains in the desktop app and CLI.
 
-For Codex, add this block to `~/.codex/config.toml`. Adjust both paths to the extracted folder containing the EXE. Provide the key in the parent environment and restart the client.
+For Codex as an external client, add the following to `~/.codex/config.toml`. Adjust both paths to your extracted folder, set `OPENROUTER_API_KEY` in the parent environment and restart the client.
 
 ```toml
 [mcp_servers.voice-control-agent]
@@ -61,40 +100,23 @@ command = 'C:\Voice-control-agent\runtime\python.exe'
 args = ['-I', '-m', 'freefall.cli', 'mcp']
 cwd = 'C:\Voice-control-agent'
 env_vars = ['OPENROUTER_API_KEY']
-env = { FREEFALL_PROVIDER = 'openrouter:google/gemini-3.1-flash-lite', FREEFALL_DECIDER = 'local' }
+env = { FREEFALL_PROVIDER = 'openrouter:openai/gpt-6.1-terra', FREEFALL_DECIDER = 'local' }
 ```
 
-Try `freefall_tasks` first to check the connection. Only authorize `freefall_observe` if you want to share a screenshot with the calling client. Call `freefall_run_task` with `mode="dry-run"`, then poll `freefall_task_status` with the returned ID. The nine tool names retain the upstream prefix for compatibility.
+Try `freefall_tasks` first. Only authorize `freefall_observe` if you want to share a screenshot with that client. Call `freefall_run_task` with `mode="dry-run"`, then poll `freefall_task_status` using the returned ID. The nine tool names keep their upstream prefix for compatibility.
 
 ## PowerShell
 
-Run these commands from the extracted directory. The first two diagnose the desktop and OpenRouter. The last sends the selected screen to a model if your key is set.
+From the extracted directory, run the first two commands for diagnostics. The last sends a desktop preview to OpenRouter and requires a funded account with model access.
 
 ```powershell
 .\runtime\python.exe -I -m freefall.cli doctor
 .\runtime\python.exe -I -m freefall.cli doctor --openrouter
-.\runtime\python.exe -I -m freefall.cli run --provider openrouter:google/gemini-3.1-flash-lite --decider local --dry-run --text "Describe the active window"
+.\runtime\python.exe -I -m freefall.cli run --provider openrouter:openai/gpt-6.1-terra --profile auto --decider local --windows-hints --dry-run --text "Describe the active window"
 ```
 
-For OpenRouter microphone input, replace `--text "Describe the active window"` with `--voice --stt openrouter:elevenlabs/scribe-v2`. CLI voice mode can transcribe partial speech while you talk. Use `run --help` for `--display`, `--decider jf` and `--live`. The CLI keeps the `freefall` module, tool names and `FREEFALL_*` environment settings for compatibility.
+[More CLI examples](WINDOWS.md#command-line) · [Build from source](WINDOWS.md#build-from-source) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-## What changed in screen capture
+Windows CI runs offline tests, builds the portable ZIP, exercises the extracted app with synthetic inputs and opens and closes the launcher. Tests use simulated providers and audio. You can also [benchmark local frame processing](scripts/bench_capture.py) with `python scripts/bench_capture.py` in an installed checkout.
 
-The capture loop reads fresh pixels, reuses work for identical screens and wakes the waiting agent as soon as a frame is available. The Windows desktop app can request an extra frame after an action so it sees the result sooner.
-
-| Median frame processing time | Initial Windows port | Optimized |
-| --- | ---: | ---: |
-| 1080p, unchanged | 45.2 ms | 4.6 ms |
-| 1080p, alternating | 47.8 ms | 37.0 ms |
-| 4K, unchanged | 120.0 ms | 9.8 ms |
-| 4K, alternating | 133.2 ms | 74.8 ms |
-
-These are synthetic measurements on Linux with Python 3.12, 25 samples per case after three warm-ups. They cover processing an MSS-style buffer at a 1280 px maximum edge and encoding retained frames. Windows screen acquisition, network latency and model inference are excluded. [Run the benchmark](scripts/bench_capture.py) with `python scripts/bench_capture.py` in an installed checkout.
-
-## Build and contribute
-
-[Windows setup and build instructions](WINDOWS.md) · [Contributing](CONTRIBUTING.md) · [Security and data storage](SECURITY.md)
-
-Windows CI runs offline tests, builds the portable package, exercises the extracted demo with a synthetic screen and opens and closes the EXE. It never drives a real user's desktop or makes paid model requests.
-
-This is a Windows-focused fork of [Freefall](https://github.com/walidboulanouar/freefall) by Walid Boulanouar and contributors, distributed under the [MIT license](LICENSE). The original Swift app retains its Freefall name. See the [upstream macOS guide](https://github.com/walidboulanouar/freefall/tree/dc2e9f4) for its overlay, Background mode and continuous voice sessions.
+Voice-control-agent is a Windows-focused fork of [Freefall](https://github.com/walidboulanouar/freefall) by Walid Boulanouar and contributors, distributed under the [MIT license](LICENSE). The Python module and original Swift client retain the upstream name. See the [macOS guide](https://github.com/walidboulanouar/freefall/tree/dc2e9f4) for the original client.

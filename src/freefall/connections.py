@@ -10,7 +10,7 @@ from .providers import ProviderError
 from .providers._http import aclose_all
 from .providers.openrouter import check_key, list_models
 
-DECIDERS = {"Lokalnie": "local", "JF · TypeSafe Jev": "jf", "Model agenta": "structured"}
+DECIDERS = {"Local rules": "local", "TypeSafe Jev": "jf", "Agent model": "structured"}
 
 
 def agent_endpoint(raw: str) -> str:
@@ -21,16 +21,16 @@ def agent_endpoint(raw: str) -> str:
     if (not url.hostname or url.username is not None or url.query or url.fragment
             or "\\" in value or any(c.isspace() for c in value) or url.port == 0
             or not (url.scheme == "https" or (url.scheme == "http" and local))):
-        raise ValueError("Użyj adresu HTTPS lub lokalnego serwera, np. http://localhost:8000/v1.")
+        raise ValueError("Use HTTPS or a loopback server such as http://localhost:8000/v1.")
     if url.path.endswith("/chat/completions"):
-        raise ValueError("Wpisz bazowy adres API bez /chat/completions.")
+        raise ValueError("Enter the API base URL without /chat/completions.")
     return value
 
 
 class DesktopConfig(Config):
     """Keep the supplied keys outside dataclass fields, environment and logs."""
 
-    def __init__(self, spec: str, secret: str, display: int, *, decider="local", jf_key="", endpoint=""):
+    def __init__(self, spec: str, secret: str, display: int, *, decider="local", jf_key="", endpoint="", voice_key=""):
         if split_spec(spec)[0] == "fake":
             decider = "local"
         if decider == "structured":
@@ -41,6 +41,7 @@ class DesktopConfig(Config):
             from .audio.stt import DEFAULT_OPENROUTER_STT
             self.stt = DEFAULT_OPENROUTER_STT
         self._secret = secret
+        self._voice_key = voice_key
         self._jf_key = jf_key
         self._endpoint = agent_endpoint(endpoint) if endpoint else ""
 
@@ -53,6 +54,8 @@ class DesktopConfig(Config):
                 return self._secret or None
             if vendor in ("ollama", "lmstudio"):
                 return None
+        if vendor == "openai" and self._voice_key and split_spec(self.provider)[0] != vendor:
+            return self._voice_key
         return super().api_key(vendor)
 
     def base_url(self, vendor):

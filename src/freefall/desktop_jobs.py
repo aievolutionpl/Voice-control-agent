@@ -1,0 +1,173 @@
+"""Keep network, audio, model and input work off the Tk thread."""
+from __future__ import annotations
+
+import asyncio
+import queue
+import threading
+from contextlib import aclosing
+from dataclasses import dataclass
+
+from .cli import _run_async, build_parser
+from .config import Config
+from .connections import openrouter_diagnostics
+from .providers import ProviderError
+from .quick_actions import run_action, suggest
+from .routing import vision_probe
+from .safety import KillSwitch
+
+class Output:
+    def __init__(self):
+        self.events = queue.SimpleQueue()
+
+    def write(self, text):
+        # Keep the plan visible. Full diagnostics remain available in the CLI.
+        line = text.partition("] ")[2] if text.startswith("[") else text
+        if line.startswith(("  gate: allow", "  would post:", "  posted:", "step_done ", "turn ", "say: ")):
+            return
+        self.events.put(("log", line))
+
+    def flush(self):
+        pass
+
+
+async def dictate(cfg: Config, stop: KillSwitch) -> str:
+    """Capture a single utterance and let the user review it before running."""
+    from .audio import make_stt, mic_chunks
+    from .audio.vad import EnergyVAD
+    from .providers._http import aclose_all
+
+    vad = EnergyVAD()
+    try:
+        async with asyncio.timeout(30), aclosing(mic_chunks()) as chunks:
+            async for data, rate in chunks:
+                if stop.stopped:
+                    return ""
+                for event in vad.feed(data):
+                    if event.kind == "end":
+                        await chunks.aclose()
+                        return await make_stt(cfg.stt, cfg).transcribe(event.pcm, rate)
+    finally:
+        await aclose_all()
+
+
+@dataclass
+class Job:
+    kind: str
+    cfg: Config
+    text: str = ""
+    live: bool = False
+    voice: str = "marin"
+    model: str = "gpt-realtime-2.1"
+
+    async def execute(self, output: Output, stop: KillSwitch, muted: threading.Event):
+        def emit(kind, value):
+            output.events.put((kind, value))
+
+        def log(line):
+            emit("log", line + "\n")
+
+        if stop.stopped:
+            return "Stopped"
+        if self.kind == "check":
+            valid, models = await openrouter_diagnostics(self.cfg)
+            emit("models", models)
+            log(("Key valid." if valid else "Public catalog only. No key supplied.") +
+                f" Found {len(models)} interactive vision models.")
+            return "Key valid" if valid else "Catalog ready"
+        if self.kind == "status":
+            from .providers.codex import login_status
+            status = await login_status()
+            message = {"chatgpt": "Signed in with ChatGPT. Usage counts toward your Codex plan.",
+                       "signed_out": "Choose Sign in to connect your ChatGPT plan.",
+                       "api_key": "Codex is using API billing. Choose ChatGPT sign-in for a subscription."}
+            log(message[status])
+            return "Connected" if status == "chatgpt" else "Check sign-in"
+        if self.kind == "probe":
+            log(await vision_probe(self.cfg))
+            return "Vision ready"
+        if self.kind == "dictate":
+            text = await dictate(self.cfg, stop)
+            if not text:
+                log("No speech detected. Check your input device and try again.")
+                return "No speech"
+            emit("draft", text)
+            log("Dictation ready. Review the draft before starting.")
+            return "Review draft"
+        if self.kind in ("realtime", "turn"):
+            failed = False
+
+            def conversation_event(kind, text):
+                nonlocal failed
+                if kind == "error":
+                    failed = True
+                emit(kind, text)
+
+            if self.kind == "realtime":
+                from .audio.conversation import converse
+                await converse(self.cfg, stop, conversation_event, model=self.model, voice=self.voice, muted=muted)
+            else:
+                from .audio.turn_chat import converse
+                await converse(self.cfg, stop, conversation_event, muted=muted)
+            return "Check audio" if failed else "Ended"
+        if self.kind == "suggest":
+            selected = await suggest(self.text, self.cfg)
+            if selected:
+                emit("shortcut", selected)
+                return "Review shortcut"
+            log("No single shortcut matched. Choose a shortcut or use a screen task.")
+            return "No match"
+        if self.kind == "shortcut":
+            ok = await run_action(self.text, live=self.live, stop=stop, emit=log)
+            return ("Sent" if self.live else "Previewed") if ok else "Not sent"
+        if self.kind == "team":
+            from .team import team_plan
+            result = await team_plan(self.text, self.cfg, stop, emit)
+            return "Plan ready" if result else "Stopped"
+        if self.kind != "run":
+            raise ValueError("Unknown task")
+        args = build_parser().parse_args(["run", "--live" if self.live else "--dry-run"])
+        args.text = self.text
+        self.cfg.dry_run = not self.live
+        async with asyncio.timeout(self.cfg.max_seconds):
+            code = await _run_async(args, self.cfg, output=output, stop=stop)
+        if code:
+            return "Check activity"
+        if self.cfg.provider == "fake:demo":
+            log("Demo complete. No input was sent to your apps.")
+        return "Completed" if self.live else "Previewed"
+
+    async def run(self, output, stop, muted):
+        """Cancel blocking capture or provider calls even if no more chunks arrive."""
+        work = asyncio.create_task(self.execute(output, stop, muted))
+        try:
+            while not work.done() and not stop.stopped:
+                await asyncio.wait({work}, timeout=0.05)
+            if not work.done():
+                # Live Windows sessions dismiss their confirmation dialog before cancellation.
+                if self.kind in {"run", "shortcut"}:
+                    await asyncio.wait({work}, timeout=2)
+                return "Stopped"
+            return work.result()
+        finally:
+            if not work.done():
+                work.cancel()
+            await asyncio.gather(work, return_exceptions=True)
+
+    def worker(self, output, stop, muted):
+        state = "Check activity"
+        try:
+            state = asyncio.run(self.run(output, stop, muted))
+        except asyncio.CancelledError:
+            state = "Stopped"
+        except TimeoutError:
+            output.write("Time limit reached. Check the active window before retrying.\n")
+            state = "Timed out"
+        except ProviderError as exc:
+            output.write(str(exc) + "\n")
+        except Exception as exc:
+            if self.kind in ("dictate", "turn", "realtime"):
+                output.write(f"Audio failed ({type(exc).__name__}). Check the microphone, model and credentials.\n")
+            else:
+                output.write(f"Request failed ({type(exc).__name__}). Check the provider and model settings.\n")
+        finally:
+            output.events.put(("end", "Stopped" if stop.stopped else state))

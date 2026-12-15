@@ -7,6 +7,7 @@ import os
 import sys
 import time
 from contextlib import ExitStack
+from copy import copy
 from pathlib import Path
 
 from . import __version__
@@ -40,10 +41,17 @@ def _config_from_args(args) -> Config:
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
     }
-    cfg = load_config(getattr(args, "config", None), overrides)
+    # A spare OpenAI voice key must never enable a second remote screen reader.
+    cfg = load_config(getattr(args, "config", None), overrides, local_checks=args.cmd == "run")
     if getattr(args, "exclude_app", None):
         cfg.exclude_bundle_ids = list(cfg.exclude_bundle_ids) + list(args.exclude_app)
     _apply_key_envs(cfg, getattr(args, "key_env", None))
+    if getattr(args, "profile", None):
+        from .routing import apply_profile
+        apply_profile(cfg, getattr(args, "text", "") or "", args.profile)
+    for name in ("windows_hints", "confirm_every"):
+        if getattr(args, name, False):
+            setattr(cfg, name, True)
     return cfg
 
 
@@ -57,7 +65,7 @@ def _vendor_has_key(cfg: Config, spec: str) -> bool:
         return cfg.api_key("typesafe") is not None
     if vendor == "structured":
         return _vendor_has_key(cfg, rest)
-    if vendor in {"ollama", "lmstudio", "vllm", "openai-compatible"}:
+    if vendor in {"ollama", "lmstudio", "vllm", "openai-compatible", "codex"}:
         return True
     key_vendor = {
         "claude": "anthropic", "google": "gemini", "gemini-live": "gemini", "gemini-computer-use": "gemini",
@@ -356,7 +364,11 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
     if not _vendor_has_key(cfg, decider_spec):
         out(f"decider {decider_spec}: key missing, using offline 'local' decider")
         decider_spec = "local"
-    decider = get_decider(decider_spec, cfg)
+    # The optional limit covers planner requests only. A decision provider
+    # has its own usage and must not change the planner's budget state.
+    decision_cfg = copy(cfg)
+    decision_cfg.router_budget_usd = 0
+    decider = get_decider(decider_spec, decision_cfg)
     out(f"provider={provider.name} decider={getattr(decider, 'name', decider_spec)}")
     tele.event("session", version=__version__, live=live, provider=provider.name, decider=decider_spec,
                config={k: v for k, v in cfg.public_dict().items() if k not in {"key_envs", "base_urls"}})
@@ -388,7 +400,8 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
         exec_backend = WindowsBackend() if windows else QuartzBackend()
     executor = Executor(exec_backend, clock, killswitch, live=live)
     gate = SafetyGate(decider, threshold=cfg.risk_threshold, timeout_s=cfg.risk_timeout_s, mode=cfg.risk_check,
-                      confirm=win.confirm if win else terminal_confirm, live=live, windows=windows)
+                      confirm=win.confirm if win else terminal_confirm, live=live, windows=windows,
+                      confirm_every=cfg.confirm_every)
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
     cleanup.callback(tasks.close)
     from .act.ax import element_chain
@@ -400,7 +413,8 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
         config=BrainConfig(max_turns=cfg.max_turns, max_seconds=cfg.max_seconds, max_tokens=cfg.max_tokens,
                            frames_per_turn=cfg.frames_per_turn, app_response_timeout_s=cfg.app_response_timeout_s,
                            coordinate_space=cfg.coordinate_space,
-                           windows=windows, dry_run=not live, show_events=not args.quiet),
+                           windows=windows, windows_hints=windows and cfg.windows_hints,
+                           dry_run=not live, show_events=not args.quiet),
     )
 
     monitor = None
@@ -438,6 +452,24 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
                 out("no utterance addressed to the agent; nothing to do")
                 return 1
             voice_task = brain._voice_task  # type: ignore[attr-defined]
+            if args.profile == "Auto":
+                # The CLI can begin on a partial utterance. Select once from
+                # that first intent and retain the same account for the task.
+                from .routing import apply_profile
+                previous = cfg.provider
+                route = apply_profile(cfg, task_text, "Auto")
+                if cfg.provider != previous:
+                    provider = brain.provider = get_provider(cfg.provider, cfg)
+                    if windows and hasattr(provider, "windows"):
+                        provider.windows = True
+                    capturer.max_edge = cfg.max_edge
+                    brain.cfg.max_tokens = cfg.max_tokens
+                    if decider_spec == "structured:" + previous:
+                        decision_cfg.provider = cfg.provider
+                        decision_cfg.decider = cfg.decider
+                        brain.decider = gate.decider = get_decider(cfg.decider, decision_cfg)
+                out(f"voice route: {route.profile} / {provider.name}")
+                tele.event("voice_route", profile=route.profile, provider=provider.name)
         if not task_text:
             out("nothing to do: pass --text or --voice/--voice-file")
             return 2
@@ -460,6 +492,8 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
             await asyncio.gather(voice_task, return_exceptions=True)
         await aclose_all()
 
+    if hasattr(provider, "usage_summary"):
+        out(provider.usage_summary())
     if result.status == "unverified":
         out(f"result: unverified after {result.turns} turn(s), {result.commands} command(s); "
             f"model claimed: {result.summary}")
@@ -477,7 +511,7 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
         out.raw(f"log: {tele.path}")
     elif capturer.last_error:
         out(f"capture error: {capturer.last_error}")
-    ok = {"done", "max_turns"} | ({"unverified"} if not live else set())  # dry-run cannot verify
+    ok = {"done"} if live else {"done", "max_turns", "unverified"}  # A turn limit never confirms success.
     return 0 if result.status in ok else 1
 
 
@@ -643,6 +677,10 @@ def build_parser() -> argparse.ArgumentParser:
     common(r)
     r.add_argument("--provider", help="vendor:model, e.g. openrouter:google/gemini-3.1-flash-lite")
     r.add_argument("--decider", help="local | openai:gpt-6-luna | structured:<provider> | jf (TypeSafe Jev)")
+    r.add_argument("--profile", type=str.title, choices=["Auto", "Fast", "Balanced", "Precision", "Custom"],
+                   help="select a model within your provider (default keeps the configured ID)")
+    r.add_argument("--windows-hints", action="store_true", help="include foreground control bounds on Windows")
+    r.add_argument("--confirm-every", action="store_true", help="ask before each Windows action")
     r.add_argument("--text", help="task text")
     r.add_argument("--voice", action="store_true", help="listen on the microphone")
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")

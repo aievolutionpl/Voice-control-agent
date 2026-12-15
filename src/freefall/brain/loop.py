@@ -54,6 +54,7 @@ class BrainConfig:
     # or "norm1000" (a 0-1000 grid, converted to the frame's pixels).
     windows: bool = False
     coordinate_space: str = "auto"
+    windows_hints: bool = False
 
 
 @dataclass
@@ -418,6 +419,17 @@ class Brain:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
+        hint = ""
+        if self.cfg.windows and self.cfg.windows_hints and frame.meta.get("backend") == "mss":
+            from ..capture.accessibility import windows_control_hint
+
+            if self.clock.now() - frame.meta.get("verified_t", frame.t) <= 0.5:
+                hint = await windows_control_hint(frame, self.space)
+                if self.ring.newest() is not frame:
+                    # The desktop changed during the scan. Use the fresh
+                    # screenshot alone, without retrying or delaying the turn.
+                    frames = self.ring.latest(self.cfg.frames_per_turn)
+                    frame, hint = frames[-1], ""
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
         # feedback clock: this request includes the frames that showed earlier effects
@@ -446,7 +458,8 @@ class Brain:
         images = list(frames) + self.extra_images
         self.extra_images = []
         messages = [Message("system", system_prompt(self.space, pointer=self.pointer is not None, windows=self.cfg.windows)),
-                    Message("user", context)]
+                    # Keep per-frame control bounds out of notes and telemetry.
+                    Message("user", f"{hint}\n{context}" if hint else context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"

@@ -75,7 +75,7 @@ class _Confirmation(threading.Thread):
         try:
             if not self.target or self._focus() != self.target or "\x00" in self.action or self.stop.stopped:
                 return
-            text = f"Zezwolić na wykonanie polecenia?\n\n{self.action}\n\n{self.reason}"
+            text = f"Allow this action?\n\n{self.action}\n\n{self.reason}"
             # YESNOCANCEL (Esc cancels) | ICONWARNING | DEFBUTTON2 (No) | SETFOREGROUND | TOPMOST
             answer = self.user.MessageBoxW(None, text, "Voice-control-agent", 0x50133)
             self.approved = answer == 6

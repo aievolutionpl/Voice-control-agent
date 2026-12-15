@@ -1,6 +1,7 @@
 """OpenRouter chat completions and optional, image-free connection checks."""
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 from typing import Sequence
 
 import httpx
@@ -26,6 +27,52 @@ def _authorization(api_key: str | None) -> str:
 class OpenRouterProvider(OpenAICompatibleProvider):
     vendor = "openrouter"
 
+    def __init__(self, model: str, api_key: str | None, base_url: str, *, budget_usd: float = 0):
+        super().__init__(model, api_key, base_url)
+        try:
+            self._budget = Decimal(str(budget_usd))
+        except InvalidOperation:
+            raise ProviderError("Invalid OpenRouter planner budget.") from None
+        if not self._budget.is_finite() or self._budget < 0:
+            raise ProviderError("OpenRouter planner budget must be finite and nonnegative.")
+        self._requests = self._priced = 0
+        self._input = self._output = 0
+        self._cost = Decimal(0)
+
+    def _start_request(self) -> None:
+        # A request can itself exceed this threshold. Only *later* requests on
+        # this instance can be stopped, based on previously reported charges.
+        if self._budget:
+            if self._requests > self._priced:
+                raise ProviderError("OpenRouter planner stopped because the previous cost is unknown.")
+            if self._cost >= self._budget:
+                raise ProviderError("OpenRouter planner budget reached. No further request sent.")
+        self._requests += 1
+
+    def _finish_request(self, usage: dict) -> None:
+        # Usage snapshots can repeat in a stream. Count the last one once.
+        prompt, completion = usage.get("prompt_tokens"), usage.get("completion_tokens")
+        if type(prompt) is int and prompt >= 0:
+            self._input += prompt
+        if type(completion) is int and completion >= 0:
+            self._output += completion
+        cost = usage.get("cost")
+        if type(cost) in (float, int):
+            amount = Decimal(str(cost))
+            if amount.is_finite() and amount >= 0:
+                self._cost += amount
+                self._priced += 1
+
+    def usage_summary(self) -> str:
+        count = "request" if self._requests == 1 else "requests"
+        cost = f"${self._cost:.8f} reported" if self._priced else "cost unavailable"
+        if self._priced and self._priced < self._requests:
+            cost += " (partial, some costs unavailable)"
+        return (
+            f"OpenRouter planner only | {self._requests} {count} | "
+            f"{self._input} input, {self._output} output tokens reported | {cost}"
+        )
+
     def headers(self) -> dict[str, str]:
         return {
             "content-type": "application/json",
@@ -35,8 +82,15 @@ class OpenRouterProvider(OpenAICompatibleProvider):
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
         p = super().payload(messages, images, max_tokens)
-        # Keep latency low: no reasoning tokens unless the model requires them.
-        p["reasoning"] = {"enabled": False}
+        model = self.model.partition(":")[0].lower()
+        gpt6 = model == "openai/gpt-6" or model.startswith(("openai/gpt-6.", "openai/gpt-6-"))
+        claude55 = model.startswith("anthropic/claude-") and model.endswith("-5.5")
+        if gpt6 or claude55:
+            # These families omit temperature. Several variants require thinking.
+            p.pop("temperature", None)
+            p["reasoning"] = {"effort": "low"}
+        else:
+            p["reasoning"] = {"enabled": False}
         return p
 
 
@@ -85,4 +139,7 @@ async def list_models(base_url: str = DEFAULT_URL, *, vision_only: bool = False)
 
 
 def create(model: str, config) -> OpenRouterProvider:
-    return OpenRouterProvider(model, config.api_key("openrouter"), config.base_url("openrouter"))
+    return OpenRouterProvider(
+        model, config.api_key("openrouter"), config.base_url("openrouter"),
+        budget_usd=getattr(config, "router_budget_usd", 0),
+    )
