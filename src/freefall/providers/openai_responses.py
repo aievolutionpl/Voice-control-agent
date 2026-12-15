@@ -9,19 +9,22 @@ from ._http import client
 from .base import Frame, Message, ProviderError, StreamTiming
 
 
-def image_part(frame: Frame):
+def image_part(frame: Frame, *, original: bool = False):
     data = base64.b64encode(frame.jpeg).decode("ascii")
-    return {"type": "input_image", "image_url": "data:image/jpeg;base64," + data}
+    part = {"type": "input_image", "image_url": "data:image/jpeg;base64," + data}
+    if original:
+        part["detail"] = "original"
+    return part
 
 
-def inputs(messages, images):
+def inputs(messages, images, *, original: bool = False):
     items = [{"role": m.role, "content": m.content} for m in messages]
     if images:
         if not items or items[-1]["role"] != "user":
             items.append({"role": "user", "content": ""})
         text = items[-1]["content"]
         parts = [{"type": "input_text", "text": text}] if text else []
-        items[-1]["content"] = parts + [image_part(f) for f in images]
+        items[-1]["content"] = parts + [image_part(f, original=original) for f in images]
     return items
 
 
@@ -41,9 +44,10 @@ class OpenAIResponses:
         self, messages: list[Message], *, images=(), tools=(), max_tokens=800
     ):
         self.timing = StreamTiming()
+        astra = self.model == "gpt-6.3-astra" or self.model.startswith("gpt-6.3-astra-")
         body = {
             "model": self.model,
-            "input": inputs(messages, images),
+            "input": inputs(messages, images, original=astra),
             "stream": True,
             "store": False,
             "max_output_tokens": max_tokens,
@@ -53,6 +57,8 @@ class OpenAIResponses:
         key = self.api_key or os.environ["OPENAI_API_KEY"]
         if self.model.startswith("gpt-6"):
             body["reasoning"] = {"effort": "low"}
+        if astra and images:
+            body["text"] = {"verbosity": "low"}
         # Progress messages may contain provisional command lines. Match deltas
         # to their own item even when multiple output items are interleaved.
         by_id, by_index = {}, {}

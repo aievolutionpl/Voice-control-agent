@@ -11,7 +11,7 @@ import httpx
 from .base import ProviderError, StreamTiming
 
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
-USER_AGENT = "Voice-control-agent/0.3"
+USER_AGENT = "Voice-control-agent/0.5"
 
 _clients: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, httpx.AsyncClient]] = WeakKeyDictionary()
 

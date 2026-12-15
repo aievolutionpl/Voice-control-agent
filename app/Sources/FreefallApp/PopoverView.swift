@@ -9,6 +9,7 @@ struct PopoverView: View {
     var openHistory: () -> Void = {}
     @FocusState var askFocused: Bool
     @State var checkingLive = false
+    @State private var approvedPlanner: String?
     @Environment(\.accessibilityReduceMotion) var reduceMotion
 
     var body: some View {
@@ -17,9 +18,11 @@ struct PopoverView: View {
             if let note = state.brainNote, state.status != .connected {
                 brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
             }
-            if !state.live {
+            if !state.live && !checkingLive {
                 askField.padding(.horizontal, 14)
                     .disabled(state.submittingDictation || state.demo == .running)
+                WorkControls(state: state) { askFocused = true }
+                    .padding(.horizontal, 14).padding(.top, 9)
             }
             if state.submittingDictation {
                 HStack {
@@ -33,7 +36,7 @@ struct PopoverView: View {
                 Divider().overlay(P.hairline)
                 now(t).padding(14)
             }
-            if !state.live && !checkingLive {
+            if !state.live && !checkingLive && state.current == nil {
                 Divider().overlay(P.hairline)
                 recent.padding(14)
             }
@@ -41,7 +44,12 @@ struct PopoverView: View {
             footer.padding(.horizontal, 14).padding(.vertical, 9)
         }
         .frame(width: 366)
-        .onDisappear { checkingLive = false }
+        .onDisappear {
+            checkingLive = false
+            approvedPlanner = nil
+        }
+        .onChange(of: state.liveProvider) { _, _ in approvedPlanner = nil }
+        .onChange(of: state.providerSpec) { _, _ in approvedPlanner = nil }
         .animation(reduceMotion ? nil : Theme.Motion.snappy, value: state.live)
         .animation(reduceMotion ? nil : Theme.Motion.snappy, value: checkingLive)
         .background(P.surface.opacity(Theme.Accessibility.reduceTransparency ? 1 : 0))
@@ -108,19 +116,47 @@ struct PopoverView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
-            TextField("Describe a desktop task", text: $state.draft)
+            TextField("Describe a desktop task", text: $state.draft, axis: .vertical)
+                .lineLimit(1...5)
                 .textFieldStyle(.plain)
                 .font(T.body)
                 .foregroundStyle(P.ink)
                 .focused($askFocused)
                 .onSubmit { state.ask(state.draft) }
-            Keycap(text: "⌃Space")
+            if state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Keycap(text: "⌃Space")
+            } else {
+                Button(state.effectiveMode == .dryRun ? "Preview" : "Run") { state.ask(state.draft) }
+                    .buttonStyle(PrimaryButton())
+                    .disabled(state.listening)
+                    .accessibilityLabel("Submit task in \(state.effectiveMode.title)")
+            }
         }
         .padding(.leading, 6)
         .padding(.trailing, 8)
-        .frame(height: 40)
+        .padding(.vertical, 6)
+        .frame(minHeight: 40)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surfaceSunken))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(askFocused ? P.canopy.opacity(0.6) : P.hairline, lineWidth: askFocused ? 1.5 : 0.5))
+    }
+
+    var sharing: String {
+        state.target.map { "\($0.name) windows" } ?? "main display"
+    }
+
+    var plannerApproval: some View {
+        Toggle(isOn: Binding(
+            get: { approvedPlanner == state.providerSpec },
+            set: { approvedPlanner = $0 ? state.providerSpec : nil }
+        )) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Use desktop model for complex tasks").font(T.callout)
+                Text("\(state.providerSpec) may receive screenshots and task text. Additional charges may apply.")
+                    .font(T.caption).foregroundStyle(P.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .toggleStyle(.checkbox)
     }
 
     var livePanel: some View {
@@ -149,31 +185,41 @@ struct PopoverView: View {
                         Text("Voice only. Speak to compose a task draft.").font(T.callout).foregroundStyle(P.ink2)
                     }
                 } else {
-                    Text("Sharing screen · \(state.effectiveMode.title)").font(T.callout).foregroundStyle(P.ink2)
+                    Text("Sharing \(sharing) · \(state.effectiveMode.title)").font(T.callout).foregroundStyle(P.ink2)
+                    if let planner = state.livePlanner {
+                        Text("Desktop model · \(planner)").font(T.caption).foregroundStyle(P.ink2)
+                    }
                 }
             } else {
                 HStack(spacing: 6) {
                     Image(systemName: "waveform").foregroundStyle(P.canopy).accessibilityHidden(true)
                     LivePicker(state: state).labelsHidden()
                     Spacer(minLength: 0)
-                    Button(checkingLive ? "Cancel" : "Live") { checkingLive.toggle() }
-                        .buttonStyle(SecondaryButton())
-                        .disabled(state.listening || state.submittingDictation || state.demo == .running || state.current != nil)
+                    Button(checkingLive ? "Cancel" : "Live") {
+                        approvedPlanner = nil
+                        checkingLive.toggle()
+                    }
+                    .buttonStyle(SecondaryButton())
+                    .disabled(!checkingLive && !state.canPrepareTask)
                 }
                 Text(state.voiceOnly ? "Voice only · Review requests as drafts" : "Voice + screen · \(state.effectiveMode.title)")
                     .font(T.callout).foregroundStyle(P.ink2)
                 if checkingLive {
                     Text(state.voiceOnly
                          ? "Send continuous microphone audio to OpenAI until you stop. No screen or app control. API charges apply."
-                         : "Share your microphone and screen until Stop. Your provider and configured checks can receive context. API charges apply.")
+                         : "Share your microphone and \(sharing) until Stop. Your provider and configured checks can receive context. API charges apply.")
                         .fixedSize(horizontal: false, vertical: true)
                         .font(T.callout).foregroundStyle(P.ink)
+                    if !state.voiceOnly && !BrainLaunch.provider(named: state.provider).scripted {
+                        plannerApproval
+                    }
                     Button(state.voiceOnly ? "Start conversation" : "Start Live · \(state.effectiveMode.title)") {
                         checkingLive = false
-                        state.startLive()
+                        state.startLive(planner: approvedPlanner)
+                        approvedPlanner = nil
                     }
                     .buttonStyle(PrimaryButton())
-                    .disabled(state.listening || state.submittingDictation || state.demo == .running || state.current != nil)
+                    .disabled(!state.canPrepareTask)
                 }
                 if let notice = state.liveNotice {
                     Text(notice).font(T.callout).foregroundStyle(P.cutaway)
@@ -192,7 +238,9 @@ struct PopoverView: View {
                 ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
                 Text(BrainLaunch.provider(named: state.provider).scripted
                      ? "Desktop Demo runs in Dry-run. Nothing is clicked."
-                     : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
+                     : state.mode == .drive && state.target != nil
+                        ? "Drive uses your mouse. Keep the selected app in front for typing."
+                        : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
             }
         }
     }

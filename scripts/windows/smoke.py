@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import tkinter as tk
+from tkinter import ttk
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -82,6 +83,23 @@ def voice_handoff(app):
         action.assert_not_called()
         capture.assert_not_called()
         app.toggle_mini()
+        # Simulate a reviewed shortcut during a call. Preview is isolated
+        # from the normal Task tab and must not close the microphone.
+        call = app.job
+        app.work.invoke()
+        panel = app.calls.review
+        assert panel is not None
+        body = panel.winfo_children()[0]
+        editor = next(w for w in body.winfo_children() if isinstance(w, tk.Text))
+        app.output.events.put(("user", "A different request"))
+        wait_for(app, lambda: app.last_phrase == "A different request")
+        assert editor.get("1.0", "end-1c") == "Open File Explorer"
+        preview = next(b for w in body.winfo_children() for b in w.winfo_children()
+                       if isinstance(b, ttk.Button) and b["text"] == "Preview")
+        preview.invoke()
+        wait_for(app, lambda: app.calls.active is None)
+        assert app.job is call and call.results.get_nowait() == "Preview ready. No input sent."
+        assert app.muted.is_set() and not app.stop.stopped
         app.draft.invoke()
         wait_for(app, lambda: app.stop is None)
         assert app.page == "Task" and app.text() == "Open File Explorer" and not app.live.get()
@@ -103,6 +121,9 @@ def connections(app, network):
 
     app.show("Models")
     select(app.provider_choice, "OpenRouter")
+    select(app.profiles, "Astra")
+    assert app.model.get() == "openai/gpt-6.3-astra"
+    select(app.profiles, "Auto")
     assert app.check.winfo_ismapped() and not app.address.winfo_ismapped()
     app.key_box.insert(0, "test-router")
     model = {"id": "test/vision", "architecture": {
@@ -114,6 +135,7 @@ def connections(app, network):
     log = invoke(app, app.check.invoke, "Key valid")
     assert "Key valid." in log and "test-router" not in log
     assert tuple(app.model_box["values"]) == ("test/vision",)
+    assert "Astra" not in app.profiles["values"]
     key, catalog = (call.args[0] for call in network.await_args_list)
     assert key.method == catalog.method == "GET"
     assert key.url.path.endswith("/key") and catalog.url.path.endswith("/models")

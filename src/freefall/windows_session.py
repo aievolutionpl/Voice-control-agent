@@ -98,6 +98,13 @@ class WindowsSession:
     def __init__(self, stop: KillSwitch):
         self.stop = stop
         self._prompt: _Confirmation | None = None
+        self.target = None
+
+    def in_focus(self) -> bool:
+        if self.target is None or self.confirming:
+            return True
+        from .window_target import matches
+        return matches(self.target)
 
     @property
     def confirming(self) -> bool:
@@ -137,6 +144,9 @@ class WindowsSession:
     async def watch(self, task: asyncio.Task, capturer, live: bool) -> None:
         # Cancel a pending microphone read, network request or wait too.
         while not self.stop.stopped:
+            if not self.in_focus():
+                self.stop.trigger("selected window lost focus")
+                break
             if live and capturer.last_error:
                 self.stop.trigger(f"screen capture failed: {capturer.last_error}")
                 break

@@ -15,6 +15,7 @@ from ..audio.stt import make_stt
 from ..brain import BrainConfig
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
+from ..config import split_spec
 from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..tasks import TaskStore
@@ -23,6 +24,33 @@ from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 
 HEADER = struct.Struct(">BdI")
 MODES = {"dry-run", "background", "drive"}
+
+# Only known application identifiers select extra instructions. The raw
+# identifier (or a page/window title) must never be part of a system prompt.
+MAC_APPS = {
+    "com.lemon.lvoverseas": "CapCut",
+    "com.adobe.photoshop": "Photoshop",
+    "com.apple.safari": "Browser",
+    "com.google.chrome": "Browser",
+    "com.microsoft.edgemac": "Browser",
+    "org.mozilla.firefox": "Browser",
+    "com.brave.browser": "Browser",
+}
+
+
+def live_checker(decider, vendor, planner):
+    """Keep Live screen checks local unless a selected provider performs them."""
+    services = {
+        "openai-realtime": "openai", "realtime": "openai", "openai-responses": "openai",
+        "openai-decisions": "openai", "decisions": "openai",
+        "gemini-live": "gemini", "google": "gemini",
+    }
+    selected = {vendor, split_spec(planner)[0] if planner else vendor}
+    allowed = {"local", "heuristic", "none", "fake"} | {services.get(v, v) for v in selected}
+    checker, rest = split_spec(decider)
+    if checker == "structured":
+        checker, _ = split_spec(rest)
+    return decider if services.get(checker, checker) in allowed else "local"
 
 
 class Session:
@@ -55,6 +83,7 @@ class Session:
         self.display = 0
         self.live = None
         self.live_pending = None
+        self._voice_only_pending = False
         # Set from session.create when the client limits itself to one app
         # (frames masked and cropped to its windows). The pointer lane needs
         # it: it must never see the whole display.
@@ -164,7 +193,7 @@ class Session:
         payload = msg[HEADER.size :]
         if kind == 2 and self.live is None and self.live_connecting():
             return  # never retain microphone data during sign-in for push-to-talk
-        if kind == 1 and self.live and getattr(self.live.backend, "voice_only", False):
+        if kind == 1 and self.voice_only():
             return
         if kind == 2 and self.live is not None:
             if len(payload) % 2:
@@ -351,13 +380,23 @@ class Session:
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
+    def app_guidance(self):
+        if not self.target_app or self.local:
+            return ""
+        from ..app_profiles import GUIDANCE
+
+        family = MAC_APPS.get(self.target_app.lower(), "General")
+        return "Stay inside the selected Mac app. " + GUIDANCE[family]
+
     def brain(self, provider=None, decider=None, planning=False):
         """planning=True: the provider writes the lines (a task), not the owner (`act`)."""
         cfg = self.cfg
         decision = get_decider(decider or cfg.decider, cfg)
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sink.held.keys = list(self.state.get("held", []))
-        planner = get_provider(provider or cfg.provider, cfg)
+        # Direct Live commands already have resolved targets. They never need
+        # another model for planning, including its credentials or setup.
+        planner = None if self.live and not planning else get_provider(provider or cfg.provider, cfg)
         if hasattr(planner, "windows"):
             planner.windows = self.windows
         b = SessionBrain(
@@ -384,12 +423,16 @@ class Session:
         )
         if self.state:
             b.hints.append("Client state (untrusted): " + json.dumps(self.state)[:1024])
+        if planning and (guidance := self.app_guidance()):
+            b.hints.append(guidance)
         return b
 
     def idle(self):
-        if self.live and getattr(self.live.backend, "voice_only", False):
+        if self.voice_only():
             raise ValueError("stop the voice-only session and review the draft first")
-        if self.stopping or self.job and not self.job.done():
+        if self.guard_tripped():
+            raise ValueError("screen access blocked")
+        if self.stopping or (self.job and not self.job.done()) or (self.live and self.live.act_lock.locked()):
             raise ValueError("busy, stop the active task first")
 
     async def start(self, text, mode=None, provider=None, decider=None, key=None):
@@ -431,6 +474,7 @@ class Session:
             self.fresh_after = None
 
     async def plan(self, b, t):
+        outcome = "failed"
         try:
             await self.publish_tasks()
             await self.label("Thinking")
@@ -438,6 +482,14 @@ class Session:
                 await self.fresh()
                 result = await b.run(t.title)
             self.tasks.note(result.summary or result.status, t.id)
+            # A completed task or an offline checker's neutral 0.5 does not
+            # establish that the requested change is visible on screen.
+            if self.mode == "dry-run" and result.status in {"done", "unverified"}:
+                outcome = "previewed"
+            elif result.status == "done":
+                outcome = "verified" if (result.verified_p or 0) > 0.5 else "unverified"
+            elif result.status == "unverified":
+                outcome = "unverified"
             if result.status != "done":
                 self.stopped.add(t.id)
                 await self.emit(
@@ -452,30 +504,41 @@ class Session:
         self.current = None
         await self.publish_tasks()
         await self.label("Listening")
+        return outcome
 
     # ------------------------------------------------------------- live mode
     def live_connecting(self):
         return self.live_pending is not None and not self.live_pending.done()
 
+    def voice_only(self):
+        return self._voice_only_pending or bool(self.live and getattr(self.live.backend, "voice_only", False))
+
     async def _start_from_client(self, data):
         try:
             await self.live_start(data.get("provider"), speak=data.get("speak") is True,
-                                  voice=data.get("voice") or "marin")
+                                  voice=data.get("voice") or "marin", planner=data.get("planner"))
         except ValueError:
             pass  # live_start already sent a display-safe error
 
-    async def live_start(self, provider=None, *, speak=False, voice="marin"):
-        from ..config import split_spec
+    async def live_start(self, provider=None, *, speak=False, voice="marin", planner=None):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
 
         if self.live is not None or self.guard_tripped():
             return
         cfg = self.cfg
         spec = provider or cfg.live_provider
+        if planner is not None and (not planner or planner != cfg.provider):
+            error = "Desktop planner mismatch. Restart the brain with the selected planner."
+            await self.emit("live.state", on=False, error=error)
+            raise ValueError(error)
         backend = None
         self.audio.clear()
         try:
             vendor, _ = split_spec(spec)
+            if vendor == "openai-live":
+                if planner is not None or (self.job and not self.job.done()):
+                    raise ValueError("GPT Live requires a separate voice-only session")
+                self._voice_only_pending = True
             opts = {"silence_ms": cfg.live_silence_ms}
             if vendor in {"openai", "openai-realtime", "realtime", "openai-live"}:
                 if voice not in ("marin", "cedar"):
@@ -492,9 +555,10 @@ class Session:
                 if model:
                     grounder = ProviderGrounder(model, cfg)
                 ax = self.ax_query if "ax.query" in self.capabilities else None
-                decider = get_decider(cfg.decider, cfg)
+                checker = live_checker(cfg.decider, vendor, planner)
+                decider = get_decider(checker, cfg)
                 resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider)
-                agent = LiveAgent(self, backend, resolver, decider)
+                agent = LiveAgent(self, backend, resolver, decider, planner=planner, checker=checker)
             await agent.start()
         except asyncio.CancelledError:
             if backend:
@@ -505,6 +569,8 @@ class Session:
                 await backend.close()
             await self.emit("live.state", on=False, error="Cannot start Live. Check the API key, model and connection.")
             raise ValueError("live session failed to start") from None
+        finally:
+            self._voice_only_pending = False
         self.live = agent
         self.audio.clear()
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
@@ -561,25 +627,29 @@ class Session:
             return ["denied: " + DryRunOnly.MESSAGE]
         await self.fresh()
         try:
-            return await self.brain().raw(lines, context=context)
+            return await self.brain(decider=self.live.checker).raw(lines, context=context)
         finally:
             await self.label("Listening")
 
     async def stop(self, notify=True):
         self.stopping = True
-        self.audio.clear()
-        if self.live is not None:
-            self.live.cancel_tools()
-        self.fresh_after = (self.ring.seq if self.ring.newest() else -1, self.clock.now())
-        for job in (self.transcription, self.job):
-            if job and not job.done() and job != asyncio.current_task():
+        try:
+            self.audio.clear()
+            if self.live is not None:
+                self.live.cancel_tools()
+            self.fresh_after = (self.ring.seq if self.ring.newest() else -1, self.clock.now())
+            jobs = [j for j in (self.transcription, self.job)
+                    if j and not j.done() and j != asyncio.current_task()]
+            for job in jobs:
                 job.cancel()
-                await asyncio.gather(job, return_exceptions=True)
-        if self.current:
-            self.stopped.add(self.current)
-            self.tasks.done(self.current)
-            self.current = None
-        self.stopping = False
+            if jobs:
+                await asyncio.gather(*jobs, return_exceptions=True)
+        finally:
+            if self.current:
+                self.stopped.add(self.current)
+                self.tasks.done(self.current)
+                self.current = None
+            self.stopping = False
         if notify:
             await self.label("Paused")
             await self.publish_tasks()
@@ -594,7 +664,7 @@ class Session:
             self.telemetry.close()
 
     async def call(self, op, **args):
-        if self.live and getattr(self.live.backend, "voice_only", False) and op in {"observe", "decide"}:
+        if self.voice_only() and op in {"observe", "decide", "act", "run_task"}:
             raise ValueError("no screen access during a voice-only session")
         if self.local and op == "run_task":
             self.validate_mode(args.get("mode") or self.mode)

@@ -28,6 +28,8 @@ class CallControls:
         return self.desk.job is job and self.desk.stop is not None and not self.desk.stop.stopped
 
     def reset(self):
+        if self.active is not None:
+            self.active.work.cancel("Work panel closed")
         if self.review is not None:
             self.review.destroy()
             self.review = None
@@ -35,6 +37,15 @@ class CallControls:
         if self.hidden:
             self.desk.root.deiconify()
             self.hidden = False
+
+    def work(self):
+        from .workspace_ui import review_work
+        job = self.desk.job
+        if not job or job.kind not in CHAT or self.active or not self.current(job):
+            return
+        self.active = job
+        self.desk.refresh()
+        review_work(self, job)
 
     def _background(self, job, work, event):
         def worker():

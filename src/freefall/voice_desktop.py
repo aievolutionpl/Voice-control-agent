@@ -107,7 +107,7 @@ async def send_shortcut(job, action: str, stop: KillSwitch) -> str:
         return "No shortcut sent."
     report = []
     sent = await run_action(action, live=True, stop=stop, emit=report.append)
-    if job.kind == "gpt_live" and sent and not stop.stopped:
+    if job.kind in ("gpt_live", "realtime") and sent and not stop.stopped:
         try:
             job.results.put_nowait(f"User approved {ACTIONS[action].label}. "
                                    f"Sent {ACTIONS[action].shortcut}. App response unknown.")

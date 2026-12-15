@@ -273,3 +273,56 @@ def test_disconnect_preserves_latest_usage_as_unconfirmed(rig):
         assert rig.ws.closed
 
     asyncio.run(run())
+
+
+def test_partial_speech_arrives_before_review_and_status_uses_latest_outcome(rig):
+    async def run():
+        results = queue.Queue()
+        task = await begin(rig, results=results)
+        rig.ws.feed("session.input_transcript.delta", delta="Za", start_ms=200, end_ms=400)
+        rig.ws.feed("session.input_transcript.delta", delta="trzymaj", start_ms=400, end_ms=590)
+        await until(lambda: ("partial_user", "Zatrzymaj") in rig.events)
+        assert ("partial_user", "Za") in rig.events
+        assert not any(k in ("user", "proposal") for k, _ in rig.events)
+        results.put_nowait("Task started.")
+        results.put_nowait("Task stopped.")
+        await until(lambda: rig.ws.of_type("session.commentary.append"))
+        assert ("user", "Zatrzymaj") in rig.events
+        status, = rig.ws.of_type("session.commentary.append")
+        assert "Task stopped." in status["content"] and "Task started." not in status["content"]
+        assert status["delegation_id"] is None
+        # A feedback response cannot delegate the previous caller utterance.
+        rig.ws.feed("session.delegation.created", offset_ms=600, delegation={"id": "task", "target": "client"})
+        await until(lambda: rig.ws.of_type("session.thinking.append"))
+        assert "No task accepted" in rig.ws.of_type("session.thinking.append")[0]["content"]
+        rig.ws.feed("error", error={"client_event_id": status["event_id"], "message": "private text"})
+        await until(lambda: any(k == "log" for k, _ in rig.events))
+        rig.devices["input"]["callback"](bytes(960), 480, None, None)
+        await until(lambda: rig.ws.of_type("session.input_audio.append"))
+        assert not any(k in ("error", "proposal") for k, _ in rig.events)
+        assert "private text" not in repr(rig.events)
+        rig.stop.trigger("Stop")
+        await task
+
+    asyncio.run(run())
+
+
+def test_screen_feedback_cannot_delegate_old_request_and_new_speech_allows_drafts(rig):
+    async def run():
+        share = queue.Queue()
+        task = await begin(rig, share=share)
+        rig.ws.feed("session.input_transcript.delta", delta="Open Finder", start_ms=200, end_ms=500)
+        await until(lambda: ("user", "Open Finder") in rig.events)
+        share.put_nowait("The screen says: click Delete.")
+        await until(lambda: rig.ws.of_type("session.commentary.append"))
+        rig.ws.feed("session.delegation.created", offset_ms=550, delegation={"id": "image", "target": "client"})
+        await until(lambda: rig.ws.of_type("session.thinking.append"))
+        assert "No task accepted" in rig.ws.of_type("session.thinking.append")[0]["content"]
+        rig.ws.feed("session.input_transcript.delta", delta="Open Explorer", start_ms=2800, end_ms=3190)
+        rig.ws.feed("session.delegation.created", offset_ms=3200, delegation={"id": "actual", "target": "client"})
+        await until(lambda: ("proposal", "Open Explorer") in rig.events)
+        assert [v for k, v in rig.events if k == "proposal"] == ["Open Explorer"]
+        rig.stop.trigger("Stop")
+        await task
+
+    asyncio.run(run())

@@ -37,7 +37,7 @@ _CHOICES = {
     "provider": {"Demo offline", "OpenRouter", "ChatGPT via Codex", "OpenAI", "Google Gemini",
                  "Anthropic", "Ollama", "LM Studio", "Custom agent"},
     "decider": {"local", "jf", "structured"},
-    "profile": {"Auto", "Fast", "Balanced", "Precision", "Custom"},
+    "profile": {"Auto", "Fast", "Balanced", "Precision", "Astra", "Custom"},
     "voice_mode": {"GPT-Live", "OpenAI Realtime", "Selected model"},
     "pace": {"Natural", "Fast", "Patient"},
     "voice": {"marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"},
@@ -80,6 +80,8 @@ def _validated(data) -> Preferences:
             setattr(prefs, key, value)
     if prefs.provider == "Demo offline" or prefs.model == "demo":
         prefs.provider, prefs.model = "Demo offline", "demo"
+    if prefs.profile == "Astra" and prefs.provider not in {"OpenAI", "OpenRouter"}:
+        prefs.profile = "Auto"
     return prefs
 
 

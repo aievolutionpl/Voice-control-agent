@@ -161,6 +161,11 @@ def test_interruption_truncates_to_played_pcm_and_rejects_late_tool_calls(rig):
         assert [r["drafted"] for r in results] == [False, False, True]
         assert not any(r["executed"] for r in results)
         assert rig.ws.sent[-1]["response"]["tool_choice"] == "none"
+        rig.ws.feed("response.created")
+        rig.ws.feed("response.done", response={"status": "completed", "output": [call]})
+        await until(lambda: rig.events[-1] == ("state", "Listening"))
+        assert [text for kind, text in rig.events if kind == "proposal"] == ["Open Notepad"]
+        assert len(rig.ws.of_type("response.create")) == 1
         rig.stop.trigger("button")
         await session
 
@@ -368,3 +373,106 @@ def test_invalid_settings_cannot_start_a_billed_session(rig, invalid):
     asyncio.run(chat.converse(rig.cfg, rig.stop, lambda k, t: rig.events.append((k, t)), **invalid))
     assert rig.events[-1][0] == "error"
     rig.connect.assert_not_called()
+
+
+def test_interim_speech_is_cumulative_and_separate_from_task_drafts(rig):
+    async def run():
+        session = start(rig)
+        await until(lambda: rig.streams)
+        send = rig.ws.feed
+        send("input_audio_buffer.speech_started", item_id="a")
+        send("conversation.item.input_audio_transcription.delta", item_id="a", delta="Za")
+        send("conversation.item.input_audio_transcription.delta", item_id="a", delta="trzymaj ")
+        await until(lambda: ("partial_user", "Zatrzymaj") in rig.events)
+        assert not any(kind in ("user", "proposal") for kind, _ in rig.events)
+        send("input_audio_buffer.speech_started", item_id="b")
+        send("conversation.item.input_audio_transcription.delta", item_id="a", delta="stale")
+        send("conversation.item.input_audio_transcription.delta", item_id="b", delta="Cancel")
+        send("conversation.item.input_audio_transcription.completed", item_id="b", transcript="Cancel the task.")
+        send("conversation.item.input_audio_transcription.delta", item_id="b", delta="late")
+        await until(lambda: ("user", "Cancel the task.") in rig.events)
+        assert [v for k, v in rig.events if k == "partial_user"] == ["Za", "Zatrzymaj", "Cancel"]
+        assert rig.events.count(("new_turn", "")) == 2
+        rig.stop.trigger("Stop")
+        await session
+
+    asyncio.run(run())
+
+
+def test_status_waits_for_a_pause_and_cannot_propose_a_task(rig):
+    async def run():
+        results = queue.Queue()
+        session = start(rig, results=results)
+        await until(lambda: rig.streams)
+        rig.ws.feed("input_audio_buffer.speech_started")
+        await until(lambda: ("new_turn", "") in rig.events)
+        results.put_nowait("Task started.")
+        await asyncio.sleep(0.04)
+        assert not rig.ws.of_type("response.create")
+        rig.ws.feed("input_audio_buffer.speech_stopped")
+        rig.ws.feed("response.created", response={"id": "first"})
+        await asyncio.sleep(0.04)
+        assert not rig.ws.of_type("response.create")
+        pcm = b"\x00\x20" * 480
+        rig.ws.feed("response.output_audio.delta", item_id="first", delta=base64.b64encode(pcm).decode())
+        rig.ws.feed("response.done", response={"id": "first", "status": "completed"})
+        results.put_nowait("Task finished. fixture-token")
+        await until(lambda: ("state", "Speaking") in rig.events)
+        await asyncio.sleep(0.04)
+        assert not rig.ws.of_type("response.create")
+        rig.streams["speaker"]["callback"](bytearray(960), 480, None, None)
+        await until(lambda: rig.ws.of_type("response.create"))
+        event, = rig.ws.of_type("response.create")
+        response = event["response"]
+        assert response["tool_choice"] == "none" and response["tools"] == []
+        assert response["output_modalities"] == ["audio"]
+        assert "Task finished." in response["instructions"] and "Task started." not in response["instructions"]
+        assert "fixture-token" not in str(response)
+        rig.ws.feed("response.created", response={"id": "status"})
+        rig.streams["mic"]["callback"](pcm, 480, None, None)
+        await until(lambda: rig.ws.of_type("input_audio_buffer.append"))
+        rig.ws.feed("response.output_audio.delta", item_id="status", delta=base64.b64encode(pcm).decode())
+        rig.ws.feed("response.output_audio_transcript.done", transcript="Task finished.")
+        bad_call = {"type": "function_call", "name": "propose_task", "call_id": "c",
+                    "arguments": '{"task":"Open File Explorer"}'}
+        rig.ws.feed("response.done", response={"id": "status", "status": "completed", "output": [bad_call]})
+        await until(lambda: ("assistant", "Task finished.") in rig.events)
+        out = bytearray(960)
+        rig.streams["speaker"]["callback"](out, 480, None, None)
+        assert out == pcm and not rig.ws.of_type("conversation.item.create")
+        assert not any(k in {"user", "proposal", "partial_user"} for k, _ in rig.events)
+        assert len(rig.ws.of_type("response.create")) == 1
+        rig.stop.trigger("Stop")
+        await session
+
+    asyncio.run(run())
+
+
+def test_racing_status_retries_once_without_ending_the_conversation(rig):
+    async def run():
+        results = queue.Queue()
+        results.put_nowait("Task started.")
+        session = start(rig, results=results)
+        await until(lambda: rig.ws.of_type("response.create"))
+        attempt = rig.ws.of_type("response.create")[0]
+        rig.ws.feed("response.created", response={"id": "ordinary"})
+        rig.ws.feed("error", error={"event_id": attempt["event_id"],
+                                   "code": "conversation_already_has_active_response"})
+        await asyncio.sleep(0.35)
+        assert len(rig.ws.of_type("response.create")) == 1
+        rig.ws.feed("response.done", response={"id": "ordinary", "status": "completed"})
+        await until(lambda: len(rig.ws.of_type("response.create")) == 2)
+        second = rig.ws.of_type("response.create")[1]
+        assert second["event_id"] != attempt["event_id"]
+        rig.ws.feed("error", error={"event_id": second["event_id"], "message": "driver secrets",
+                                   "code": "conversation_already_has_active_response"})
+        await until(lambda: any(k == "log" for k, _ in rig.events))
+        assert "driver secrets" not in repr(rig.events)
+        rig.ws.feed("input_audio_buffer.speech_started")
+        await until(lambda: ("new_turn", "") in rig.events)
+        results.put_nowait("Task failed.")
+        rig.stop.trigger("Stop")
+        await session
+        assert len(rig.ws.of_type("response.create")) == 2
+
+    asyncio.run(run())

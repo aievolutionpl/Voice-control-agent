@@ -32,6 +32,13 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var landed: Bool { state == "done" }
 }
 
+struct DesktopTarget: Equatable, Identifiable {
+    let name: String
+    let bundleID: String
+    let identity: ProcessIdentity
+    var id: Int32 { identity.pid }
+}
+
 enum ConnectionStatus: Equatable { case off, connecting, connected, unreachable(String) }
 
 /// App-wide state. Settings persist in UserDefaults, history in Application
@@ -41,7 +48,9 @@ final class AppState: ObservableObject {
 
     @Published var mode: InputMode {
         didSet {
-            defaults.set(mode.rawValue, forKey: "mode")
+            // A selected process lasts until quit. Never restore its input
+            // permissions to an unrestricted display on the next launch.
+            defaults.set(target == nil ? mode.rawValue : InputMode.dryRun.rawValue, forKey: "mode")
             if mode != oldValue {
                 pendingText.removeAll()
                 if live { endLive(notify: true) } else { disconnect() }
@@ -66,6 +75,9 @@ final class AppState: ObservableObject {
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
+    @Published private(set) var target: DesktopTarget?
+    /// One approval per Live session. Never written to preferences or history.
+    @Published private(set) var livePlanner: String?
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
@@ -150,6 +162,33 @@ final class AppState: ObservableObject {
     var current: TaskRecord? { tasks.first { $0.state == "active" } }
     var recent: [TaskRecord] { Array(tasks.filter { $0.state != "active" }.prefix(3)) }
 
+    var canPrepareTask: Bool {
+        !live && !listening && !submittingDictation && demo != .running && current == nil
+            && pendingText.isEmpty && status != .connecting
+    }
+
+    func selectTarget(_ next: DesktopTarget?) {
+        guard canPrepareTask else { return }
+        // Never reuse a connection that could see a different app or display.
+        disconnect()
+        target = next
+        mode = .dryRun
+        liveNotice = nil
+    }
+
+    func loadWorkflow(_ workflow: DesktopWorkflow) {
+        guard canPrepareTask else { return }
+        mode = .dryRun
+        draft = workflow.prompt
+    }
+
+    func targetUnavailable() {
+        let reason = "Cannot share this app. Check Screen Recording, show its window and select it again."
+        failPending(reason)
+        disconnect()
+        liveNotice = reason
+    }
+
     // MARK: - Session
 
     func disconnect() {
@@ -223,17 +262,34 @@ final class AppState: ObservableObject {
         overlay.setVisibleToCapture(letModelSeeFreefall)
         cfg.speakLive = true
         cfg.voiceOnly = live && voiceOnly
+        if let target, !cfg.voiceOnly {
+            guard ProcessIdentity.stillBound(target.identity, current: ProcessIdentity.of(target.id)) else {
+                targetUnavailable()
+                return
+            }
+            cfg.targetApp = target.bundleID
+            cfg.capture.expectedTarget = target.identity
+        }
         cfg.capture.maxFPS = speed >= 1 ? 8 : speed <= 0 ? 2 : 4
         cfg.flyBeforeActing = !live && showBuddy && speed < 1 && !Theme.Motion.reduce
         let s = ClientSession(config: cfg, overlay: overlay)
-        s.events.connected = { [weak self, weak s] _ in
+        s.events.targetUnavailable = { [weak self, weak s] in
             guard let self, let s, self.session === s else { return }
+            self.targetUnavailable()
+        }
+        s.events.connected = { [weak self, weak s] hello in
+            guard let self, let s, self.session === s else { return }
+            if let approved = self.livePlanner, hello.provider != approved {
+                self.endLive(notify: false)
+                self.liveNotice = "The brain uses a different desktop model. Check Settings → Models and reconnect."
+                return
+            }
             self.status = .connected
             let queued = self.pendingText
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0) }
             if self.live {
-                s.startLive(provider: LiveProviders.forApp(self.liveProvider), voice: self.liveVoice)
+                s.startLive(provider: LiveProviders.forApp(self.liveProvider), voice: self.liveVoice, planner: self.livePlanner)
             } else {
                 self.sendDictationIfReady()
             }
@@ -295,7 +351,8 @@ final class AppState: ObservableObject {
             pendingText.append(t)
             if status != .connecting { connect() }
         }
-        draft = ""
+        // Preserve edited prompts for a second, explicit Run after a preview.
+        if effectiveMode != .dryRun { draft = "" }
     }
 
     // MARK: - First-run dry run
@@ -347,7 +404,7 @@ final class AppState: ObservableObject {
 
     /// The session is fresh for each confirmed start. Wait for the server
     /// to acknowledge the selected provider before opening the microphone.
-    func startLive() {
+    func startLive(planner: String? = nil) {
         guard !live, !listening, !submittingDictation, demo != .running, current == nil, pendingText.isEmpty else { return }
         guard MicStreamer.permission == .authorized else {
             liveNotice = "Allow Microphone in Settings → Privacy, then start again."
@@ -358,6 +415,7 @@ final class AppState: ObservableObject {
             return
         }
         liveNotice = nil
+        livePlanner = !voiceOnly && planner == providerSpec && !BrainLaunch.provider(named: provider).scripted ? planner : nil
         live = true
         liveMuted = false
         voiceDraft = ""
@@ -414,6 +472,7 @@ final class AppState: ObservableObject {
     func endLive(notify: Bool) {
         guard live else { return }
         live = false
+        livePlanner = nil
         liveDetail = nil
         liveMuted = false
         voiceDraft = ""
@@ -433,6 +492,7 @@ final class AppState: ObservableObject {
             return
         }
         if status != .connected && status != .connecting { connect() }
+        guard status == .connected || status == .connecting else { return }
         let id = UUID()
         dictationID = id
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }

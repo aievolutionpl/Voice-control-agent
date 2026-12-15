@@ -89,6 +89,13 @@ class OpenRouterProvider(OpenAICompatibleProvider):
             # These families omit temperature. Several variants require thinking.
             p.pop("temperature", None)
             p["reasoning"] = {"effort": "low"}
+            if images and (model == "openai/gpt-6.3-astra" or model.startswith("openai/gpt-6.3-astra-")):
+                # OpenRouter's ChatContentImage carries detail inside image_url.
+                # Preserve the pixel grid of the already resized desktop frame.
+                p["verbosity"] = "low"
+                for part in p["messages"][-1]["content"]:
+                    if part["type"] == "image_url":
+                        part["image_url"]["detail"] = "original"
         else:
             p["reasoning"] = {"enabled": False}
         return p

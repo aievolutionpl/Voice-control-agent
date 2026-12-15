@@ -14,6 +14,7 @@ from .providers import ProviderError
 from .quick_actions import run_action, suggest
 from .routing import vision_probe
 from .safety import KillSwitch
+from .work_session import WorkSlot, stop_phrase
 
 
 class Output:
@@ -61,7 +62,8 @@ class Job:
     model: str = "gpt-realtime-2.1"
     pace: str = "Natural"
     share: queue.Queue = field(default_factory=lambda: queue.Queue(maxsize=1), repr=False)
-    results: queue.Queue = field(default_factory=lambda: queue.Queue(maxsize=1), repr=False)
+    results: queue.Queue = field(default_factory=lambda: queue.Queue(maxsize=6), repr=False)
+    work: WorkSlot = field(default_factory=WorkSlot, repr=False)
 
     async def execute(self, output: Output, stop: KillSwitch, muted: threading.Event):
         def emit(kind, value):
@@ -109,6 +111,9 @@ class Job:
                 nonlocal failed
                 if kind == "error":
                     failed = True
+                    self.work.cancel("Voice connection failed")
+                if kind in {"partial_user", "user"} and stop_phrase(text):
+                    self.work.cancel("Voice stop")
                 emit(kind, text)
 
             if self.kind == "gpt_live":
@@ -118,7 +123,7 @@ class Job:
             elif self.kind == "realtime":
                 from .audio.conversation import converse
                 await converse(self.cfg, stop, conversation_event, model=self.model, voice=self.voice,
-                               muted=muted, pace=self.pace, share=self.share)
+                               muted=muted, pace=self.pace, share=self.share, results=self.results)
             else:
                 from .audio.turn_chat import converse
                 await converse(self.cfg, stop, conversation_event, muted=muted)
@@ -131,7 +136,8 @@ class Job:
             log("No single shortcut matched. Choose a shortcut or use a screen task.")
             return "No match"
         if self.kind == "shortcut":
-            ok = await run_action(self.text, live=self.live, stop=stop, emit=log)
+            ok = await run_action(self.text, live=self.live, stop=stop, emit=log,
+                                  target=getattr(self.cfg, "window_target", None))
             return ("Sent" if self.live else "Previewed") if ok else "Not sent"
         if self.kind == "team":
             from .team import team_plan
@@ -167,7 +173,7 @@ class Job:
                 work.cancel()
             await asyncio.gather(work, return_exceptions=True)
 
-    def worker(self, output, stop, muted):
+    def result_state(self, output, stop, muted):
         state = "Check activity"
         try:
             state = asyncio.run(self.run(output, stop, muted))
@@ -183,5 +189,12 @@ class Job:
                 output.write(f"Audio failed ({type(exc).__name__}). Check the microphone, model and credentials.\n")
             else:
                 output.write(f"Request failed ({type(exc).__name__}). Check the provider and model settings.\n")
+        return "Stopped" if stop.stopped else state
+
+    def worker(self, output, stop, muted):
+        state = "Check activity"
+        try:
+            state = self.result_state(output, stop, muted)
         finally:
-            output.events.put(("end", "Stopped" if stop.stopped else state))
+            self.work.close()
+            output.events.put(("end", state))

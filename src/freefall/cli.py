@@ -48,7 +48,10 @@ def _config_from_args(args) -> Config:
     _apply_key_envs(cfg, getattr(args, "key_env", None))
     if getattr(args, "profile", None):
         from .routing import apply_profile
-        apply_profile(cfg, getattr(args, "text", "") or "", args.profile)
+        try:
+            apply_profile(cfg, getattr(args, "text", "") or "", args.profile)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
     for name in ("windows_hints", "confirm_every"):
         if getattr(args, name, False):
             setattr(cfg, name, True)
@@ -325,8 +328,13 @@ def cmd_doctor(args) -> int:
 
 # ------------------------------------------------------------------------- run
 async def _run_async(args, cfg: Config, *, output=None, stop=None) -> int:
-    with ExitStack() as cleanup:
-        return await _session(args, cfg, cleanup, output, stop)
+    from .providers._http import aclose_all
+    try:
+        with ExitStack() as cleanup:
+            return await _session(args, cfg, cleanup, output, stop)
+    finally:
+        # Optional routing may open a connection before display setup succeeds.
+        await aclose_all()
 
 
 async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
@@ -341,7 +349,7 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
     from .clock import SessionClock
     from .decide import get_decider
     from .providers import get_provider
-    from .providers._http import aclose_all
+    from .routing import refine_with_jev
     from .safety import KillSwitch, SafetyGate, terminal_confirm
     from .tasks import TaskStore
     from .telemetry import Telemetry
@@ -357,6 +365,12 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
     cleanup.callback(tele.close)
     out(f"Voice-control-agent {__version__} | mode={'LIVE' if live else 'dry-run (nothing is injected)'} | session {tele.session_id}")
 
+    if args.text and not (args.voice or args.voice_file):
+        route = await refine_with_jev(cfg, args.text, getattr(cfg, "available_models", None))
+        if route.reason.startswith("Jev"):
+            out(route.reason)
+    if stop and stop.stopped:
+        return 1
     provider = get_provider(cfg.provider, cfg)
     if windows and hasattr(provider, "windows"):
         provider.windows = True
@@ -373,8 +387,19 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
     tele.event("session", version=__version__, live=live, provider=provider.name, decider=decider_spec,
                config={k: v for k, v in cfg.public_dict().items() if k not in {"key_envs", "base_urls"}})
 
+    target = getattr(cfg, "window_target", None)
+    profile = ""
     try:
-        display = pick_display(cfg.display)
+        if target is not None:
+            from .app_profiles import family_for
+            from .window_target import focus_display
+            if not windows:
+                raise ValueError("Window selection requires Windows.")
+            display = focus_display(target, cfg.display)
+            profile = family_for(target.exe)
+            out(f"Focused window · {profile} / full display capture")
+        else:
+            display = pick_display(cfg.display)
         backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
     except Exception as exc:
         out(f"capture unavailable: {exc}")
@@ -395,9 +420,12 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
         from .windows_session import WindowsSession
 
         win = WindowsSession(killswitch)
+        if target is not None:
+            win.target = target
     exec_backend = DryRunBackend()
     if live:
-        exec_backend = WindowsBackend() if windows else QuartzBackend()
+        exec_backend = WindowsBackend(target=target) if target is not None else (
+            WindowsBackend() if windows else QuartzBackend())
     executor = Executor(exec_backend, clock, killswitch, live=live)
     gate = SafetyGate(decider, threshold=cfg.risk_threshold, timeout_s=cfg.risk_timeout_s, mode=cfg.risk_check,
                       confirm=win.confirm if win else terminal_confirm, live=live, windows=windows,
@@ -413,7 +441,7 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
         config=BrainConfig(max_turns=cfg.max_turns, max_seconds=cfg.max_seconds, max_tokens=cfg.max_tokens,
                            frames_per_turn=cfg.frames_per_turn, app_response_timeout_s=cfg.app_response_timeout_s,
                            coordinate_space=cfg.coordinate_space,
-                           windows=windows, windows_hints=windows and cfg.windows_hints,
+                           windows=windows, windows_hints=windows and cfg.windows_hints, app_profile=profile,
                            dry_run=not live, show_events=not args.quiet),
     )
 
@@ -439,6 +467,9 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
             behavior = "stops" if windows else "pauses"
             out("Esc twice within 1 s stops everything" + (f"; your input {behavior} the agent" if live else ""))
 
+    if killswitch.stopped or (target is not None and not win.in_focus()):
+        out("Stopped before capture. Check the selected window.")
+        return 1
     capturer.start()
     cleanup.callback(capturer.stop)
     watcher = asyncio.create_task(win.watch(asyncio.current_task(), capturer, live)) if win else None
@@ -458,6 +489,7 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
                 from .routing import apply_profile
                 previous = cfg.provider
                 route = apply_profile(cfg, task_text, "Auto")
+                route = await refine_with_jev(cfg, task_text)
                 if cfg.provider != previous:
                     provider = brain.provider = get_provider(cfg.provider, cfg)
                     if windows and hasattr(provider, "windows"):
@@ -490,8 +522,6 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
         if voice_task:
             voice_task.cancel()
             await asyncio.gather(voice_task, return_exceptions=True)
-        await aclose_all()
-
     if hasattr(provider, "usage_summary"):
         out(provider.usage_summary())
     if result.status == "unverified":
@@ -677,7 +707,8 @@ def build_parser() -> argparse.ArgumentParser:
     common(r)
     r.add_argument("--provider", help="vendor:model, e.g. openrouter:google/gemini-3.1-flash-lite")
     r.add_argument("--decider", help="local | openai:gpt-6-luna | structured:<provider> | jf (TypeSafe Jev)")
-    r.add_argument("--profile", type=str.title, choices=["Auto", "Fast", "Balanced", "Precision", "Custom"],
+    from .routing import PROFILES
+    r.add_argument("--profile", type=str.title, choices=PROFILES,
                    help="select a model within your provider (default keeps the configured ID)")
     r.add_argument("--windows-hints", action="store_true", help="include foreground control bounds on Windows")
     r.add_argument("--confirm-every", action="store_true", help="ask before each Windows action")

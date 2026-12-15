@@ -55,6 +55,7 @@ class BrainConfig:
     windows: bool = False
     coordinate_space: str = "auto"
     windows_hints: bool = False
+    app_profile: str = ""  # Family of the bound Windows process, never a window title.
 
 
 @dataclass
@@ -457,9 +458,10 @@ class Brain:
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
-        messages = [Message("system", system_prompt(self.space, pointer=self.pointer is not None, windows=self.cfg.windows)),
-                    # Keep per-frame control bounds out of notes and telemetry.
-                    Message("user", f"{hint}\n{context}" if hint else context)]
+        prompt = system_prompt(self.space, pointer=self.pointer is not None, windows=self.cfg.windows,
+                               app_profile=self.cfg.app_profile)
+        # Keep per-frame control bounds out of notes and telemetry.
+        messages = [Message("system", prompt), Message("user", f"{hint}\n{context}" if hint else context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"

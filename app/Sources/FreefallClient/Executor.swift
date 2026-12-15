@@ -54,6 +54,7 @@ public final class Executor {
     public var mode: InputMode
     /// App name or bundle id to aim background input at; nil = the app under the point.
     public var targetApp: String?
+    var expectedTarget: ProcessIdentity?
     public let poster: EventPoster
     public let clock: SessionClock
     public private(set) var held = HeldState()
@@ -71,7 +72,7 @@ public final class Executor {
     /// click now, front to back, marked when the target owns it; nil when the
     /// target is not running. Replaceable in tests.
     public lazy var windowStack: () -> [StackedWindow]? = { [unowned self] in
-        guard let name = self.targetApp, let pid = Apps.find(name)?.processIdentifier else { return nil }
+        guard self.targetApp != nil, let pid = self.targetPID(at: nil) else { return nil }
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return []
         }
@@ -140,6 +141,9 @@ public final class Executor {
     // MARK: - Target resolution
 
     public func targetPID(at point: CGPoint?) -> pid_t? {
+        if let pin = expectedTarget {
+            return ProcessIdentity.stillBound(pin, current: ProcessIdentity.of(pin.pid)) ? pin.pid : nil
+        }
         if let name = targetApp {
             return Apps.find(name)?.processIdentifier
         }
@@ -161,6 +165,18 @@ public final class Executor {
         }
         let cursor: CGPoint? = cmd.point.flatMap { p in
             mapping.map { m in let g = m.toGlobal(Double(p.x), Double(p.y)); return CGPoint(x: g.x, y: g.y) }
+        }
+        if let pin = expectedTarget, mode != .dryRun {
+            guard targetPID(at: nil) == pin.pid else {
+                releaseAll()
+                return ExecOutcome(ok: false, error: "target_changed", via: "none")
+            }
+            // Drive sends global keys. Refuse them if another app has focus.
+            if mode == .drive, planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }),
+               Apps.frontmost?.processIdentifier != pin.pid {
+                releaseAll()
+                return ExecOutcome(ok: false, error: "target_not_frontmost", via: "none")
+            }
         }
         switch mode {
         case .dryRun:
@@ -345,7 +361,9 @@ public final class Executor {
         case .dryRun: break
         case .drive: for e in evs { try? poster.post(e, to: .system) }
         case .background:
-            if let pid = lastPID { for e in evs { try? poster.post(e, to: .process(pid)) } }
+            if let pid = lastPID, expectedTarget == nil || targetPID(at: nil) == pid {
+                for e in evs { try? poster.post(e, to: .process(pid)) }
+            }
         }
         return names
     }

@@ -39,6 +39,8 @@ public struct CaptureOptions: Sendable {
     public var includeOwnWindows = false
     /// Capture only this app's windows (name, bundle id or pid), at their screen positions.
     public var targetApp: String?
+    /// The exact instance the user selected. Never switch to a replacement automatically.
+    public var expectedTarget: ProcessIdentity?
     /// How long a just-launched target app gets to appear on screen.
     public var targetWait: Double = 5
     /// With a target app, crop frames to the bounding box of its windows
@@ -109,7 +111,12 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         if let target = options.targetApp {
             let deadline = Date().addingTimeInterval(options.targetWait)
             while true {
-                running = Self.targetProcess(target)
+                if let pin = options.expectedTarget {
+                    guard ProcessIdentity.stillBound(pin, current: ProcessIdentity.of(pin.pid)) else { throw Self.stoppedError }
+                    running = NSRunningApplication(processIdentifier: pin.pid)
+                } else {
+                    running = Self.targetProcess(target)
+                }
                 if let pid = running?.processIdentifier { targetApp = Self.capturableApp(pid: pid, in: content) }
                 if targetApp != nil || Date() >= deadline { break }
                 try await Task.sleep(nanoseconds: 250_000_000)
@@ -143,6 +150,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             // Bind to this process instance (pid + start time) for the whole
             // capture; a later owner of the same pid is never captured.
             guard let app = targetApp, let id = ProcessIdentity.of(app.processID) else { throw Self.stoppedError }
+            if let pin = options.expectedTarget, pin != id { throw Self.stoppedError }
             filter = SCContentFilter(display: scDisplay, including: [app], exceptingWindows: [])
             bound = id
             // Crop only here, to the process matched and bound above.
@@ -153,7 +161,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             }
         case .display:
             // Whole display: only reachable without a target app.
-            guard options.targetApp == nil else { throw Self.stoppedError }
+            guard options.targetApp == nil, options.expectedTarget == nil else { throw Self.stoppedError }
             if options.includeOwnWindows {
                 filter = SCContentFilter(display: scDisplay, excludingWindows: [])
             } else {

@@ -10,6 +10,7 @@ import math
 import time
 from ctypes import wintypes
 
+from ..window_target import WindowTarget, matches
 from .events import OSEvent
 from .quartz import OUR_TAG
 
@@ -72,6 +73,10 @@ def _user32():
     user.GetAsyncKeyState.restype = C.c_short
     user.GetForegroundWindow.argtypes = []
     user.GetForegroundWindow.restype = C.c_void_p
+    user.WindowFromPoint.argtypes = [wintypes.POINT]
+    user.WindowFromPoint.restype = wintypes.HWND
+    user.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user.GetAncestor.restype = wintypes.HWND
     user.GetWindowThreadProcessId.argtypes = [C.c_void_p, C.POINTER(C.c_uint32)]
     user.GetWindowThreadProcessId.restype = C.c_uint32
     user.GetKeyboardLayout.argtypes = [C.c_uint32]
@@ -101,11 +106,35 @@ def _keyboard(vk: int, scan: int, flags: int) -> _Input:
 class WindowsBackend:
     name = "windows"
 
-    def __init__(self) -> None:
+    def __init__(self, target: WindowTarget | None = None) -> None:
         self.user = _user32()
+        self.target = target
         self.down_codes: dict[str, int] = {}
 
+    def _check_target(self) -> None:
+        if self.target is not None and not matches(self.target):
+            raise OSError("The selected window is no longer active.")
+
+    def _check_hit(self, point: wintypes.POINT) -> None:
+        if self.target is not None:
+            hit = self.user.WindowFromPoint(point)
+            # GA_ROOT accepts a child control but never a sibling or owned popup.
+            if not hit or self.user.GetAncestor(hit, 2) != self.target.hwnd:
+                raise OSError("The pointer destination is outside the selected window or covered.")
+
+    def _check_shortcut(self, key: str) -> None:
+        # A foreground check alone cannot prevent a shortcut that Windows
+        # intercepts globally. Reject the triggering key before SendInput.
+        alt = "option" in self.down_codes or "rightoption" in self.down_codes
+        ctrl = "control" in self.down_codes or "rightcontrol" in self.down_codes
+        if (key in {"cmd", "rightcmd"}
+                or (alt and key in {"tab", "escape", "f4", "space"})
+                or (ctrl and key == "escape")
+                or (alt and ctrl and key == "forwarddelete")):
+            raise OSError("This system shortcut is unavailable while locked to a window.")
+
     def text_target(self) -> int:
+        self._check_target()
         window = self.user.GetForegroundWindow()
         if not window:
             raise OSError("no foreground window for text input")
@@ -114,11 +143,15 @@ class WindowsBackend:
     def _check_pointer(self, e: OSEvent) -> None:
         # SendInput can succeed while ClipCursor or a display change prevents
         # the pointer reaching the intended location. Never click elsewhere.
-        if e.x is None and e.y is None:
+        positioned = e.x is not None and e.y is not None
+        if not positioned and self.target is None:
             return  # explicit hold at the cursor
         point = wintypes.POINT()
-        if not self.user.GetCursorPos(C.byref(point)) or (point.x, point.y) != (math.floor(e.x), math.floor(e.y)):
+        if not self.user.GetCursorPos(C.byref(point)) or (
+            positioned and (point.x, point.y) != (math.floor(e.x), math.floor(e.y))
+        ):
             raise OSError("pointer did not reach the requested screen position")
+        self._check_hit(point)
 
     def _send(self, *inputs: _Input) -> None:
         if not inputs:
@@ -150,6 +183,9 @@ class WindowsBackend:
         return code
 
     def post(self, e: OSEvent) -> None:
+        # Always allow cleanup releases if another window takes focus mid-chord.
+        if e.kind not in {"key_up", "mouse_up", "sleep"}:
+            self._check_target()
         # SendInput inherits existing modifiers. A key held before the hook
         # started (or during confirmation) could turn plain input into a
         # different shortcut. Never release a key we didn't press.
@@ -161,6 +197,7 @@ class WindowsBackend:
             # SM_X/YVIRTUALSCREEN and SM_CX/CYVIRTUALSCREEN include all monitors.
             x = _absolute(e.x, metric(76), metric(78))
             y = _absolute(e.y, metric(77), metric(79))
+            self._check_hit(wintypes.POINT(math.floor(e.x), math.floor(e.y)))
             self._send(_mouse(_MOVE | _ABSOLUTE | _VIRTUAL_DESK, x, y))
         elif e.kind in {"mouse_down", "mouse_up"}:
             # plan_events moves before a click. Release at the current pointer
@@ -179,6 +216,8 @@ class WindowsBackend:
                          for flag, lines in ((_WHEEL, e.dy), (_HWHEEL, -e.dx)) if lines))
         elif e.kind in {"key_down", "key_up"}:
             key = e.key
+            if self.target is not None and e.kind == "key_down":
+                self._check_shortcut(key)
             code = self.down_codes.get(key) or self._virtual_key(key)
             flags = _EXTENDED if key in _EXTENDED_KEYS else 0
             if e.kind == "key_down":

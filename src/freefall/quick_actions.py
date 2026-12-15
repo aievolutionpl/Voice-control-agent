@@ -12,6 +12,7 @@ from .act.executor import Executor
 from .act.interrupt import UserInputMonitor
 from .act.quartz import DryRunBackend
 from .act.windows import WindowsBackend
+from .app_profiles import SHORTCUTS, family_for, shortcut_for
 from .clock import SessionClock
 from .commands import Command, parse_line
 from .config import Config, split_spec
@@ -135,9 +136,25 @@ async def suggest(text: str, cfg: Config) -> str | None:
         await aclose_all()
 
 
-async def run_action(action_id: str, *, live: bool, stop: KillSwitch, emit: Callable[[str], None]) -> bool:
+def window_action(target, phrase: str) -> QuickAction | None:
+    """Only executable-specific allowlists can supply input to a selected window."""
+    family = family_for(target.exe)
+    chord = shortcut_for(target.exe, phrase)
+    if chord:
+        phrases = SHORTCUTS[family][chord]
+        return QuickAction(phrases[0], "press " + chord, phrases)
+    key = exact_action(phrase)
+    if family == "Browser" and key in {"new_tab", "find", "address_bar", "next_tab", "prev_tab"}:
+        return ACTIONS[key]
+    if key:
+        raise ValueError("This shortcut doesn't match the selected window. Choose a browser or use Shortcuts.")
+    return None
+
+
+async def run_action(action_id: str, *, live: bool, stop: KillSwitch, emit: Callable[[str], None],
+                     target=None) -> bool:
     """Run one user-selected shortcut after the caller's live-mode consent prompt."""
-    action = ACTIONS.get(action_id)
+    action = window_action(target, action_id) if target is not None else ACTIONS.get(action_id)
     if action is None:
         emit("Unknown quick action.")
         return False
@@ -148,7 +165,7 @@ async def run_action(action_id: str, *, live: bool, stop: KillSwitch, emit: Call
         emit("Live quick actions require Windows.")
         return False
 
-    # Only the constant command in ACTIONS is parsed. No user or model text
+    # Only a constant allowlisted command is parsed. No user or model text
     # reaches the executor, and neither mode creates a screen capture.
     command = parse_line(action.command)
     if not isinstance(command, Command) or command.verb != "press":
@@ -159,6 +176,11 @@ async def run_action(action_id: str, *, live: bool, stop: KillSwitch, emit: Call
     try:
         with ExitStack() as cleanup:
             if live:
+                if target is not None:
+                    from .window_target import activate
+                    if not activate(target) or stop.stopped:
+                        emit("Could not focus the chosen window. No shortcut was sent.")
+                        return False
                 monitor = UserInputMonitor(stop, on_user_input=session.user_input)
                 cleanup.callback(monitor.stop)
                 monitor.start()
@@ -171,7 +193,9 @@ async def run_action(action_id: str, *, live: bool, stop: KillSwitch, emit: Call
                 emit("Quick action cancelled.")
                 return False
 
-            backend = WindowsBackend() if live else DryRunBackend()
+            backend = DryRunBackend()
+            if live:
+                backend = WindowsBackend(target=target) if target is not None else WindowsBackend()
             executor = Executor(backend, SessionClock(), stop, live=live)
             cleanup.callback(executor.release_all)
             result = await executor.execute(command, None)

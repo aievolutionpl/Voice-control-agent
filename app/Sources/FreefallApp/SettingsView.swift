@@ -120,7 +120,7 @@ struct SettingsView: View {
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
-            LabeledContent("Provider and model") {
+            LabeledContent("Desktop model") {
                 HStack {
                     Picker("", selection: Binding(get: { state.provider }, set: { name in
                         state.provider = name
@@ -129,9 +129,17 @@ struct SettingsView: View {
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
-                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
-                        .onSubmit { state.brainSettingsChanged() }
+                    DesktopPresets(state: state)
                 }
+            }
+            LabeledContent("Model ID") {
+                TextField("Model ID", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder)
+                    .frame(width: 250).disabled(BrainLaunch.provider(named: state.provider).scripted)
+                    .onSubmit { state.brainSettingsChanged() }
+            }
+            if !DesktopPreset.choices(for: state.provider).isEmpty {
+                Text("Model access and pricing depend on your API account. Presets apply to the local server started by this app.")
+                    .font(T.callout).foregroundStyle(P.ink2)
             }
         }
     }

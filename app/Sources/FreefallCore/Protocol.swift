@@ -150,7 +150,7 @@ public enum LiveProviders {
     }
 
     public static func voiceOnly(_ spec: String) -> Bool {
-        spec.lowercased().hasPrefix("openai-live:")
+        spec.lowercased().split(separator: ":", maxSplits: 1).first == "openai-live"
     }
 
     public static func keyAccount(_ spec: String) -> String {
@@ -171,7 +171,14 @@ public struct LiveStart: Codable, Equatable, Sendable {
     public var provider: String?
     public var speak: Bool?
     public var voice: String?
-    public init(provider: String? = nil, speak: Bool? = nil, voice: String? = nil) {
+    /// Only for an explicitly approved handoff in this screen-aware session.
+    public var planner: String?
+    public init(provider: String? = nil, speak: Bool? = nil, voice: String? = nil, planner: String? = nil) {
+        if let provider, LiveProviders.forApp(provider) == provider, !LiveProviders.voiceOnly(provider),
+           let planner, let colon = planner.firstIndex(of: ":"), planner.index(after: colon) != planner.endIndex,
+           BrainLaunch.providers.contains(where: { !$0.scripted && $0.vendor == planner[..<colon] }) {
+            self.planner = planner
+        }
         self.provider = provider
         self.speak = speak
         if let provider, LiveProviders.usesOpenAI(provider), !LiveProviders.voiceOnly(provider),
@@ -486,8 +493,8 @@ public struct ErrorEvent: Codable, Equatable, Sendable {
 }
 
 public enum Freefall {
-    public static let version = "0.4.0"
-    public static let clientName = "Freefall.app/0.4"
+    public static let version = "0.5.0"
+    public static let clientName = "Freefall.app/0.5"
     /// Value put in kCGEventSourceUserData on every event Freefall posts, so the
     /// listen-only tap can tell agent input from user input. Same as the Python core.
     public static let eventTag: Int64 = 0x05C7_D1FE

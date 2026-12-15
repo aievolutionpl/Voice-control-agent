@@ -34,6 +34,8 @@ import Testing
         config.mode = .drive
         config.driveConsent = true
         config.targetApp = "FixtureApp"
+        config.capture.targetApp = "FixtureApp"
+        config.capture.expectedTarget = ProcessIdentity(pid: 101, startSec: 4, startUsec: 5)
         config.voiceOnly = true
         let s = ClientSession(config: config)
         #expect(s.config.mode == .dryRun)
@@ -47,7 +49,39 @@ import Testing
         s.muteLive(true)
         #expect(s.connection.sentEvents == 2)
         #expect(!s.config.driveConsent && !s.config.captureEnabled && s.config.targetApp == nil)
+        #expect(s.config.capture.expectedTarget == nil && s.config.capture.targetApp == nil)
+        #expect(s.executor.expectedTarget == nil)
         #expect(s.backend(for: WireCommand(cmdID: "test", line: "press a", frameSeq: nil, mode: "drive")) == nil)
+    }
+
+    @MainActor @Test func pinnedModelWaitsForAFrame() {
+        var config = SessionConfig()
+        config.targetApp = "FixtureApp"
+        config.capture.expectedTarget = ProcessIdentity(pid: 101, startSec: 4, startUsec: 5)
+        let s = ClientSession(config: config)
+        var ready = false
+        s.events.connected = { _ in ready = true }
+        s.handle(Envelope(type: EventType.sessionCreated, ts: 0, data: ["session": "test"]))
+        #expect(s.sessionID == "test")
+        #expect(!ready)
+        #expect(s.backend(for: WireCommand(cmdID: "test", line: "press a", frameSeq: nil, mode: "dry-run")) == nil)
+        s.close()
+    }
+
+    @Test func pinnedInputRefusesAReusedPID() {
+        // Real PID, wrong start time. Even if a replacement has the same
+        // bundle ID, no input or Accessibility query should reach it.
+        let stale = ProcessIdentity(pid: ProcessInfo.processInfo.processIdentifier, startSec: -1, startUsec: 0)
+        for mode in [InputMode.background, .drive] {
+            let poster = RecordingPoster()
+            let ex = Executor(mode: mode, targetApp: "FixtureApp", poster: poster)
+            ex.expectedTarget = stale
+            #expect(ex.targetPID(at: nil) == nil)
+            let typed = ex.execute(.type(text: "test"), mapping: nil)
+            #expect(!typed.ok && typed.error == "target_changed")
+            #expect(poster.log.isEmpty)
+        }
+        #expect(AXSearch.app(target: "FixtureApp", bound: stale) == nil)
     }
 
     // MARK: Executor, dry-run

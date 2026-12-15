@@ -2,114 +2,122 @@
 
 [![Windows build and tests](https://github.com/aievolutionpl/Voice-control-agent/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/aievolutionpl/Voice-control-agent/actions/workflows/windows.yml)
 [![MIT license](https://img.shields.io/badge/license-MIT-3264de)](LICENSE)
-[**Get the Windows build**](https://github.com/aievolutionpl/Voice-control-agent/actions/workflows/windows.yml?query=branch%3Amain) · [Windows setup](WINDOWS.md) · [macOS setup](#macos-setup) · [Connect an agent](#connect-an-agent-over-mcp) · [Privacy](SECURITY.md)
+**v0.5.0** · Windows 10/11 x64 · macOS 14+
 
 # Voice-control-agent
 
-**One voice. Many agents. One desktop.**
+**Keep talking while your desktop agent works.**
 
-Talk to GPT-Live while you work. Say *Open File Explorer*, review Win+E and send it without leaving the call. For a longer request, turn your words into an editable task and preview the plan before giving the agent control.
+Ask for a closer look at a Photoshop layer, step through a cut in CapCut, or compare two plans in your browser. Choose the window, review the request, then give the agent permission to act. You can keep talking, interrupt the task or just preview the plan.
 
-**0.4.0** · Windows 10 and 11 x64 · macOS 14+ from source · English interface · English and Polish Windows shortcuts
-
-## Try it in a minute
-
-1. Sign in to GitHub, open the latest successful [Windows build on main](https://github.com/aievolutionpl/Voice-control-agent/actions/workflows/windows.yml?query=branch%3Amain) and download **Voice-control-agent-Windows-x64** under **Artifacts**.
-2. Extract the artifact and the ZIP inside. Open **Voice-control-agent.exe** with the `runtime` folder beside it. This preview is unsigned. Python is bundled.
-3. In **Start**, try **Preview Win+E**. It sends no keys and takes no screenshot. Choose **Next → Test microphone** for a four-second local level check. Both work without an account.
-4. Choose **Set up Talk** for speech or **Choose model** for desktop tasks. To see a simulated desktop task, select **Task → Demo offline → Run demo**. This example reads one display locally and never sends input.
+[**Get the Windows build**](https://github.com/aievolutionpl/Voice-control-agent/actions/workflows/windows.yml?query=branch%3Amain) · [Install on macOS](#macos-setup) · [Which API keys do I need?](#which-api-keys-do-i-need) · [Connect an agent](#connect-an-agent-over-mcp) · [Security](SECURITY.md)
 
 <p align="center">
-  <img src="assets/windows-start.png" width="48%" alt="The Windows setup guide with an animated waveform and three steps">
-  <img src="assets/windows-live.png" width="48%" alt="Simulated GPT-Live conversation with captions and an explicit Win+E approval button">
+  <img src="assets/windows-live.png" width="48%" alt="Talk shows a live caption, microphone controls and a proposed CapCut task">
+  <img src="assets/windows-work.png" width="47%" alt="Work during a call opens an editable task with a window selector, Workflows menu, Astra model and separate Preview and Run once buttons">
 </p>
 
-*Windows setup and a simulated GPT-Live call. Choose Controls → Reduce motion to disable decorative animation.*
+*The Windows app during a simulated voice session. The Work panel freezes a copy of your request so you can edit it while the conversation continues.*
+
+## Start on Windows
+
+1. Sign in to GitHub and open the latest successful [Windows build on main](https://github.com/aievolutionpl/Voice-control-agent/actions/workflows/windows.yml?query=branch%3Amain). Download **Voice-control-agent-Windows-x64** under **Artifacts**.
+2. Extract the download and the ZIP inside. Run **Voice-control-agent.exe** with the **runtime** folder beside it. Python is included. This preview is unsigned.
+3. Try **Start → Preview Win+E**. You should see the shortcut in **Activity** without opening File Explorer. Choose **Next → Test microphone** to check your input level locally. Neither step needs an account.
+4. To try the planner without a key, choose **Task → Demo offline → Run demo**. It reads a display locally and simulates mouse and keyboard actions. For your own tasks, choose a provider in **Models**.
+
+<p align="center">
+  <img src="assets/windows-start.png" width="48%" alt="First-run guide for shortcuts, sound and connecting a provider">
+  <img src="assets/windows-models.png" width="48%" alt="OpenRouter in Models with Astra routing, local action checks, Check API and Test vision">
+</p>
+
+## Which API keys do I need?
+
+You can use one provider for speech and another for desktop work. Start with **Local rules** for action checks. The following setup paths use the Windows interface.
+
+| What you want | What you need | Where to set it up |
+| --- | --- | --- |
+| Local shortcuts, demo or mic check | No key | **Start** or **Shortcuts** |
+| Live conversation and desktop tasks with one account | [OpenAI API key](https://platform.openai.com/api-keys) with billing and access to both models | **Models → OpenAI** shares the key with **Talk → GPT-Live** or **OpenAI Realtime** |
+| Desktop work and turn-by-turn chat with one OpenRouter key | [OpenRouter key](https://openrouter.ai/keys) and credits | **Models → OpenRouter → Check API**, then **Talk → Selected model**. Windows reads replies aloud and pauses the mic during playback. |
+| GPT-Live or Realtime with an OpenRouter planner | Both keys | Enter OpenRouter in **Models** and OpenAI in **Talk** |
+| Use a ChatGPT subscription for desktop planning | Eligible plan and [Codex CLI](https://developers.openai.com/codex/cli/) | **Models → ChatGPT via Codex → Sign in with ChatGPT → Check sign-in**. Leave the ID at `default`. [Guide](WINDOWS.md#chatgpt-via-codex) |
+| Gemini or Claude for screen tasks | [Google](https://aistudio.google.com/apikey) or [Anthropic](https://console.anthropic.com/settings/keys) API key | Choose that provider in **Models** and select a vision model |
+| Local or self-hosted desktop planning | An image-capable model running locally, or a dedicated server key if required | Choose **Ollama**, **LM Studio** or [Custom agent](WINDOWS.md#custom-agent). Enter the loaded model ID and, for Custom, a trusted Chat Completions base URL. |
+| Optional Jev decisions | `TYPESAFE_API_KEY` | **Models → Action checks → TypeSafe Jev** |
+
+**ChatGPT subscriptions and OpenAI API billing are separate.** Check [OpenAI billing](https://platform.openai.com/settings/organization/billing/overview) before starting a voice session. GPT-Live bills for connected time, including time spent muted or reviewing a task. Realtime bills for audio and transcription. Stop the call when you finish.
+
+**Check API** validates a supplied OpenRouter key and lists vision models. **Test vision** makes one potentially billable request with a generated color sample. It leaves your desktop private. If the model is unavailable, check your account access or choose **Custom** and an available vision model. **Save settings** leaves keys out of the preferences file. See [keys and billing](WINDOWS.md#keys-and-billing) for environment variables and [local transcription](WINDOWS.md#local-transcription) for whisper.cpp.
+
+## Try a task during a call
+
+1. Open a blank Notepad document. In **Talk**, choose **GPT-Live** or **OpenAI Realtime** and press **Start conversation**.
+2. Say *“Type Hello in the blank document and leave it unsaved.”* Choose **Work…**, select the Notepad window and check the wording. You can also type a request here.
+3. Choose **Preview** to see proposed actions in **Activity**. The app sends the task and monitor images to the desktop model while simulating input. For the real edit, reopen **Work…**, verify the window and request, then choose **Run once** and confirm. The model plans again from the current screen.
+4. The panel hides so it stays out of the capture. The microphone keeps its current setting. GPT-Live and Realtime can report task status while the desktop worker runs. The feedback contains fixed status messages. The task output and screen images stay out of that feedback.
+5. Check the document. **Move the mouse, press a key or double-tap Esc** to interrupt live work outside an approval dialog. You can also say *“stop working”* or *“przerwij”*. Recognition can lag or miss speech, especially with a muted mic. Stopping cannot undo earlier inputs.
+
+<img src="assets/windows-mini.png" width="390" alt="Mini panel with waveform, caption, Work, Mute and Stop">
+
+**Mini** keeps the controls compact. In the focused panel, Ctrl+M toggles mute and Ctrl+Shift+Space toggles Mini. **End & review** closes the call and moves the latest request to **Task**. **Share screen…** is separate from desktop work. It lets you review one image and click **Send once**. Realtime gets the image directly. GPT-Live receives a description from your vision provider.
+
+## Workflows and shortcuts
+
+<p align="center">
+  <img src="assets/windows-task.png" width="48%" alt="Task with a window picker, editable Photoshop request and Allow input once turned off">
+  <img src="assets/windows-shortcuts.png" width="48%" alt="Twelve local Windows shortcuts with a preview option">
+</p>
+
+Open the app and select its window in **Task** or **Work…**. **Workflows** offers editable drafts and app-specific shortcuts. In **Task**, choose **Preview plan** first. Enable **Allow input once** only when ready. For an exact shortcut, the app shows the key combination and skips screen capture and planner calls. A connected voice service still processes speech.
+
+| Window | Example workflow | Local shortcut in English / Polish |
+| --- | --- | --- |
+| CapCut | **Prepare captions** sets Polish and stops before generation. **Trim the intro** asks for a project copy. | *Next frame* / *Następna klatka* → Right |
+| Photoshop | **Lift brightness** requests a +10 adjustment layer and leaves the document unsaved. | *Fit on screen* / *Dopasuj do ekranu* → Ctrl+0 |
+| Chrome, Edge, Firefox or Brave | **Compare plans** asks for visible prices, billing intervals and limits. | *Reset zoom* / *Przywróć domyślne powiększenie* → Ctrl+0 |
+| Other windows | **Explain this view**, **Find a setting** or **Read the status** | Use the **Shortcuts** tab for general Windows actions such as *Open File Explorer* → Win+E. |
+
+These examples use the visible interface and default keyboard mappings. App versions, custom keymaps and the active tool or text field can change the result. Start with a project copy. The workflows need no Adobe or CapCut API keys. See [all 15 drafts and 11 app-specific shortcuts](src/freefall/app_profiles.py).
+
+**On Windows, selecting a window limits input. A screen task still shares the full monitor.** Close sensitive windows first. With the default display setting, a selected window determines the monitor. The agent checks its handle and process, rejects out-of-window pointer targets and stops when focus moves away. A new dialog may therefore stop a task. With **Any app · foreground**, keyboard commands can affect other windows.
+
+## How the agent decides
+
+- **Desktop model.** The planner receives a request and current screen images, proposes actions and observes the screen as it works. Windows skips unchanged frames and briefly increases capture after live input. For small labels, increase the image size in **Controls**.
+- **Model choice.** **Auto** routes short navigation to Fast, everyday work to Balanced and complex or sensitive requests to Precision. The choice stays within your provider. Use **Custom** for an exact ID. [Routing rules](src/freefall/routing.py)
+- **Action checks.** Local rules are the default. Optional **TypeSafe Jev** can suggest a shortcut, assess actions and see task text or images. With Auto it gets up to 650 ms to identify a simple navigation request that can use Fast instead of Balanced. **Agent model** uses your planner for structured checks.
+- **Team plan.** Two reviewers work in parallel and a third call combines their suggestions. All three use text only. They cannot click or type.
+
+### Use GPT-6.3 Astra
+
+In **Models**, choose **OpenAI** or **OpenRouter**, then set **Routing → Astra**. Choose **Test vision** before sharing your screen. [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra/) is an explicit choice for desktop planning. **Auto never selects it.** Your voice model stays separate.
+
+| Profile | OpenAI | OpenRouter |
+| --- | --- | --- |
+| Fast | `gpt-6-luna` | `openai/gpt-6-luna` |
+| Balanced | `gpt-6.1-terra` | `openai/gpt-6.1-terra` |
+| Precision | `gpt-6.2-sol` | `openai/gpt-6.2-sol` |
+| Astra | `gpt-6.3-astra` | `openai/gpt-6.3-astra` |
+
+In **Controls**, set a time limit, turn limit, per-action confirmation or an OpenRouter planner spending threshold. The cost check runs between requests. A single request can exceed the threshold. Audio, decisions and team planning have separate costs. [Read the Windows guide](WINDOWS.md) for troubleshooting and [Security](SECURITY.md) for local logs and data sharing.
 
 ## macOS setup
 
-With macOS 14 or later, Swift 6 Command Line Tools and Python 3.11+ or uv, run the following from a checkout. The installer builds the native menu bar client at `app/build/Freefall.app` and configures its local Python server.
+Install Swift 6 Command Line Tools and Python 3.11+ or uv on macOS 14 or later. In Terminal, run
 
 ```sh
+git clone https://github.com/aievolutionpl/Voice-control-agent.git
+cd Voice-control-agent
 scripts/install.sh --open
 ```
 
-- **Set up voice only** starts the setup for GPT-Live 1.1. Grant microphone access and save your OpenAI API key in Keychain. Choose **Start conversation** in the menu bar. **Review draft** ends the conversation and copies the request into a dry-run task. This mode sends no screen images.
-- For screen control, choose **GPT Realtime 2.1**, **Realtime 2.1 Mini** or **Gemini 4 Live** under **Settings → Voice**. Start in **Dry-run**. These sessions share audio and screen images after confirmation. Review Screen Recording, Accessibility and Input Monitoring permissions before enabling input.
-- Use **Mute** to pause the mic or **Stop** to end the session. Double Esc needs Input Monitoring. The speed setting adjusts capture frequency on the next connection. Fast and Live skip the cursor animation before acting.
+The installer builds the native menu bar client at `app/build/Freefall.app` and configures the local Python server.
 
-The remaining examples use the Windows panel. The Windows and macOS clients have separate controls and storage.
-
-## Connect your first model
-
-Open **Models** and pick one connection. Start with **Local rules** for action checks.
-
-| Connection | What you need |
-| --- | --- |
-| **OpenRouter** | Enter an [OpenRouter key](https://openrouter.ai/keys) and choose **Check API**. Leave routing on **Auto** or choose **Custom** to pick a vision model from the catalog. The same key works for dictation. |
-| **ChatGPT via Codex** | Install the [official Codex CLI](https://developers.openai.com/codex/cli/), then use **Sign in with ChatGPT** and **Check sign-in**. Requires a plan with Codex access. Leave the model at `default` to use your account's default. [Setup and sign-out](WINDOWS.md#chatgpt-via-codex). |
-| **OpenAI**, **Google Gemini**, **Anthropic** | Enter a key from that provider. Choose a profile or specify an image-capable model ID available to your account. |
-| **Ollama**, **LM Studio** | Start the local server with a vision model. Enter the loaded model ID, such as `gemma3` for Ollama. |
-| **Custom agent** | Enter a trusted Chat Completions base URL such as `http://localhost:8000/v1`, a model ID and an optional dedicated key. Remote servers require HTTPS. [Protocol](WINDOWS.md#custom-agent). |
-
-**Check API** fetches OpenRouter metadata and validates a supplied key. **Test vision** sends a generated color sample to your selected model and reports the response time. It uses one model call and can incur a charge. Neither check captures your desktop.
-
-> [!IMPORTANT]
-> **Preview plan** with a vision model shares the entire selected display and task with that model. Close private windows first. **Allow input once** grants control for one new run. The agent reads the current screen again, so its actions may differ from a preview.
-
-Try opening a blank Notepad window. In **Task**, choose its display, type *Type “Hello” in the empty document and leave it unsaved*, then select **Preview plan**. Review **Activity** before enabling input.
-
-## How the app picks a model
-
-Exact shortcuts run locally. For other desktop requests, **Auto** uses the task wording to select one model before screen analysis. The choice appears below your task and stays within your provider. Use a fixed profile for predictable behavior or **Custom** to pin an exact ID.
-
-| Profile | Typical request | OpenAI and OpenRouter default |
-| --- | --- | --- |
-| **Fast** | “Scroll down.” Short navigation, image edge up to 1,024 px. | `gpt-6-luna` |
-| **Balanced** | “Read the status message in this window.” Everyday desktop work. | `gpt-6.1-terra` |
-| **Precision** | “Compare the last two columns in this spreadsheet.” Multi-step or sensitive tasks. | `gpt-6.2-sol` |
-
-OpenRouter uses the `openai/` prefix. [See the routing rules and Gemini and Anthropic presets](src/freefall/routing.py). These are recommendations based on the task, with no claim of a benchmark winner. Availability and price depend on your account.
-
-The Windows client skips unchanged frames, briefly increases capture frequency after input and can include native control positions to guide the model. **Controls** lets you tune capture rate, image size, time and turn limits. For small labels, try a larger image before switching models.
-
-### Quick actions and Jev
-
-**Shortcuts** gives you 12 actions for browser tabs, search, File Explorer, Task View and arranging windows. An exact request like *Open a new tab* also takes this path in **Task** with a connected provider. It needs no screenshot or planning request.
-
-- **Local rules** is the default. Exact matches and basic checks stay on the device.
-- **TypeSafe Jev** uses `TYPESAFE_API_KEY` or the Jev field in **Models**. Under **Shortcuts → Suggest**, an ambiguous request can be sent as text for a choice among the 12 shortcuts. Review the selection before running it. During vision tasks, Jev checks can receive screenshots.
-- **Agent model** asks your selected provider for structured decisions. It can add latency and cost.
-
-**Team plan** selects two roles from Research, Browser, Office and Developer. They review the task in parallel. A supervisor merges their suggestions. All three calls use the selected model and text only. The team has no screen access or input control. Try the offline sample in Demo mode.
-
-## Talk and stay in control
-
-<p align="center">
-  <img src="assets/windows-talk.png" width="48%" alt="Talk panel with GPT-Live, a microphone check and optional local transcription">
-  <img src="assets/windows-shortcuts.png" width="48%" alt="Twelve Windows shortcuts with a local preview">
-</p>
-
-Open **Talk**, pick a mode and choose **Start conversation**. Both OpenAI voice modes require an OpenAI API key and separate API billing even if you use a ChatGPT subscription for Codex.
-
-| Mode | How it works |
-| --- | --- |
-| **Dictate** | Speak once and edit the resulting task before starting. |
-| **Talk → [GPT-Live 1.1](https://developers.openai.com/api/docs/guides/live/)** | Speak and listen at the same time. A separate vision model can describe a reviewed screenshot while you keep talking. Billed by session duration, including muted time. |
-| **Talk → [OpenAI Realtime](https://developers.openai.com/api/docs/guides/realtime/)** | Choose 2.1 or Mini. Interrupt by speaking. Use Natural, Fast or Patient turn detection. Audio and transcription use API billing. |
-| **Talk → Selected model** | Speak in turns with your chosen provider. Windows reads replies aloud. The microphone pauses during playback. Use OpenRouter transcription, an OpenAI API key or [local whisper.cpp](WINDOWS.md#local-transcription). |
-
-**Share screen…** previews a single image locally. Review it before clicking **Send once**. GPT-Live uses the vision provider from Models and receives a text description. Realtime receives the approved image directly. Each image analysis may incur a separate charge. Selecting a monitor never starts continuous sharing on Windows.
-
-<img src="assets/windows-mini.png" width="390" alt="Mini panel during a simulated call showing a caption and a shortcut to approve">
-
-**Mini** keeps captions and call controls above other windows. When a phrase matches a supported shortcut, review the exact keys and confirm before sending them. **End & review** stops the mic and opens an editable draft for longer tasks. In the focused panel, Ctrl+M toggles mute and Ctrl+Shift+Space toggles Mini.
-
-**Press Esc twice within one second to stop desktop actions.** During live control, moving the mouse or pressing a key also interrupts input outside confirmation dialogs. Enable **Ask before every pointer or keyboard action** for closer supervision. A display selection limits capture. Keyboard shortcuts can still affect any foreground window.
-
-For OpenRouter, set a planner spending threshold in **Controls**. The app stops before the next planner request when reported cost reaches the threshold or cost data is missing. A single call can exceed it. Other services, speech, team planning and decision checks are billed separately.
-
-**Save settings** keeps preferences on this PC. Keys entered in the app, custom URLs, live consent and the spending threshold stay session-only. Optional recent tasks are separate from local run logs. See [data storage and security](SECURITY.md) before working with private information.
+- Choose **Settings → Models → Presets** for OpenAI or OpenRouter, including Astra. Choose a running app from **Main display** and an editable draft under **Workflows**. Both choices reset to **Dry-run**.
+- **GPT-Live 1.1** on Mac supports voice and **Review draft**. The call ends before the draft becomes a desktop task. Save an OpenAI API key in Keychain and grant microphone access.
+- For simultaneous voice and screen control, select **GPT Realtime 2.1**, **Realtime 2.1 Mini** or **Gemini 4 Live**. Review screen and microphone sharing before connecting. **Use desktop model for complex tasks** is optional for each session and can involve a second provider.
+- Review Screen Recording, Accessibility and Input Monitoring permissions before enabling control. Double Esc requires Input Monitoring. Choose **Stop** to end the session.
 
 ## Connect an agent over MCP
 

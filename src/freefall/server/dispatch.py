@@ -1,5 +1,6 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import re
 import uuid
 from io import BytesIO
 
@@ -9,6 +10,7 @@ from ..act.executor import Executor, ExecResult
 from ..brain.loop import Brain
 from ..clock import ActionTiming
 from ..commands import MUTATING, POINTER, Command, parse_line
+from ..decide.local import risk_level
 from ..safety.gate import SafetyGate
 
 
@@ -25,15 +27,16 @@ def target(cmd, frame):
 
 def stale(cmd, frame, latest, now):
     point = target(cmd, frame)
-    if not point or latest is frame or now - frame.t <= 1.5:
+    if not point or latest is frame:
         return False
-    if (frame.width, frame.height, frame.meta.get("display")) != (
-        latest.width,
-        latest.height,
-        latest.meta.get("display"),
-    ):
+    # A resize or switch of display changes the coordinate system even
+    # inside the normal grace period for animations and playback.
+    if latest is None or (frame.width, frame.height) != (latest.width, latest.height):
         return True
-    if frame.jpeg == latest.jpeg:
+    if any(frame.meta[k] != latest.meta[k] for k in ("display", "region", "scale")
+           if k in frame.meta and k in latest.meta):
+        return True
+    if now - frame.t <= 1.5 or frame.jpeg == latest.jpeg:
         return False
     x, y = point["x"], point["y"]
     u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
@@ -61,10 +64,26 @@ class WireGate(SafetyGate):
         )
 
         self.held = session.held
+        self.live_target = ""
+
+    async def risk(self, cmd, frame, context):
+        # A named destructive action already needs confirmation. Do not pay
+        # for a screenshot check that could downgrade an explicit target.
+        if self.s.live and (
+            risk_level(f"{cmd.raw} {self.live_target}", self.levels) == self.levels - 1
+            or (cmd.verb in {"click", "double"} and re.search(
+                r"\b(?:export|overwrite|flatten|eksportuj|nadpisz|spłaszcz)\b", self.live_target, re.I
+            ))
+        ):
+            return 1.0, 0.0, "local"
+        return await super().risk(cmd, frame, context)
 
     async def ask(self, cmd, verdict):
         s = self.s
         key = uuid.uuid4().hex
+        summary = cmd.raw
+        if self.live_target and cmd.verb in POINTER:
+            summary += " · " + " ".join(self.live_target.split())[:160]
         await s.label("Waiting for you")
         approved = await s.request(
             key,
@@ -72,7 +91,7 @@ class WireGate(SafetyGate):
             60,
             confirm_id=key,
             cmd_id=s.cmd_id,
-            summary=cmd.raw + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
+            summary=summary + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
         )
         await s.label("Working")
@@ -231,6 +250,8 @@ class SessionBrain(Brain):
         # Keep textual target descriptions for local risk checks, e.g. a
         # spoken Delete button that has been resolved to numeric coordinates.
         self.task = context
+        if self.executor.s.live and context != "Direct commands":
+            self.gate.live_target = context
         for i, cmd in enumerate(commands, 1):
             t = self.clock.now()
             await self._dispatch(

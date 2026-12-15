@@ -20,8 +20,9 @@ from .config import split_spec
 from .connections import DECIDERS, DesktopConfig
 from .desktop_jobs import Job, Output
 from .preferences import Preferences, clear_history, load_preferences, recent_tasks, remember_task, save_preferences
-from .quick_actions import ACTIONS, exact_action
-from .routing import PRESETS, PROFILES, PROVIDERS, apply_profile, select_model
+from .quick_actions import ACTIONS, exact_action, window_action
+from .routing import PRESETS, PROFILES, PROVIDERS, apply_profile, profiles_for, select_model
+from .workspace_ui import Workspace
 from .safety import KillSwitch
 from .signal_view import Signal
 
@@ -259,6 +260,8 @@ class Desktop:
         self.screens = field(r, "Display", self.display, self.screen_names(), 18)
         self.mic = button(r, "Dictate", lambda: self.start("dictate"))
         self.mic.pack(side="right", anchor="s", padx=(0, 8))
+        self.workspace = Workspace(page, self.model_changed, self.set_task)
+        self.workspace.pack(fill="x", padx=(0, 8), pady=3)
         r = row(page, 3)
         label(r, "What should I do?").pack(side="left")
         self.recent = combo(r, tk.StringVar(), [], 21)
@@ -332,6 +335,7 @@ class Desktop:
         self.mute.pack(side="left", padx=5)
         self.share_screen = button(r, "Share screen…", self.calls.snapshot)
         self.share_screen.pack(side="left")
+        self.work = button(r, "Work…", self.calls.work, "Primary.")
         self.draft = button(r, "Use last request", self.use_phrase)
         self.draft.pack(side="right", padx=(0, 8))
         self.send_key = button(page, "", self.calls.shortcut, "Primary.")
@@ -423,6 +427,7 @@ class Desktop:
         self.mini_call.pack(side="left", padx=5)
         self.mini_mute = button(r, "Mute", self.toggle_mute)
         self.mini_mute.pack(side="left")
+        self.mini_work = button(r, "Work…", self.calls.work, "Primary.")
         self.mini_stop = button(r, "Stop", self.cancel_task, "Alert.")
         self.mini_stop.pack(side="right")
         self.mini_key = button(self.bar, "", self.calls.shortcut, "Primary.")
@@ -559,31 +564,41 @@ class Desktop:
         self.live.set(False)
         self.refresh()
 
-    def model_changed(self, event):
+    def model_changed(self, event=None):
         self.live.set(False)
         self.update_mode()
 
     def chat_kind(self):
         return MODES[self.voice_mode.get()]
 
+    def display_name(self, target):
+        return "window's monitor" if target and self.screens.current() == 0 else self.display.get()
+
     def update_mode(self):
         vendor = self.provider()
         demo = vendor == "fake"
         live = self.live.get()
-        exact = exact_action(self.text()) if not demo else None
+        target = self.workspace.target if not demo else None
+        try:
+            exact = window_action(target, self.text()) if target else ACTIONS.get(exact_action(self.text()))
+        except ValueError as exc:
+            self.route_text.set("Check the selected window")
+            self.privacy.set(str(exc))
+            return
         route = select_model(vendor, self.text(), self.profile.get(), self.model.get())
         if self.profile.get() != "Custom" and vendor in PRESETS:
             self.model.set(route.model)
         if demo:
             detail, info = "Offline demo   /   No API key required", "This example stays on your PC. No real input is sent."
         elif exact:
-            detail = f"Local shortcut   /   {ACTIONS[exact].label}   ·   {ACTIONS[exact].shortcut}"
+            detail = f"Local shortcut   /   {exact.label}   ·   {exact.shortcut}"
             info = "Exact match. No screenshot or model request for this shortcut."
         else:
             detail = f"{route.profile}   /   {route.model}   ·   {self.decision.get()}"
-            info = "Even a preview shares the selected monitor with the model."
+            info = ("Even previews share the full monitor (" + self.display_name(target) + ")."
+                    if target else "Even a preview shares the selected monitor with the model.")
             if self.decision.get() == "TypeSafe Jev":
-                info += " Jev may receive screenshots too."
+                info += " Jev may receive text and images."
         self.privacy.set(info)
         self.route_text.set(detail)
         self.run.configure(text="Run demo" if demo else "Run once" if live else "Preview plan",
@@ -594,8 +609,10 @@ class Desktop:
         busy, demo = self.stop is not None, vendor == "fake"
         custom, codex, router = vendor == "openai-compatible", vendor == "codex", vendor == "openrouter"
         jev = self.decision.get() == "TypeSafe Jev"
-        if vendor not in PRESETS:
-            self.profile.set("Custom")
+        profiles = profiles_for(vendor, self.router_models if router else None)
+        self.profiles.configure(values=profiles)
+        if self.profile.get() not in profiles:
+            self.profile.set("Custom" if self.profile.get() == "Astra" else profiles[0])
         self.model_box.configure(values=(self.router_models or []) if router else PRESETS.get(vendor, []))
         for widget in (self.check, self.login, self.account, self.key_box.master, self.address_row):
             widget.pack_forget()
@@ -618,7 +635,7 @@ class Desktop:
         }
         note = notes.get(vendor, "Choose Auto for task-based routing, or Custom to enter a vision model ID.")
         if jev:
-            note += " Jev checks may send screenshots to TypeSafe."
+            note += " Jev may receive text and images. In Auto, Jev can also select Fast."
         self.model_note.configure(text=note)
         self.suggest_note.configure(text="Jev can suggest a shortcut from this text. Review it before running."
                                    if jev else "Matches short English or Polish requests locally. Enable Jev in Models for suggestions.")
@@ -636,11 +653,11 @@ class Desktop:
         if kind == "gpt_live":
             self.voice_widget.configure(values=LIVE_VOICES, textvariable=self.live_voice)
             info = "GPT-Live 1.1 listens while speaking. OpenAI bills by duration. "
-            info += ("Choose a vision provider in Models for optional screen sharing." if demo else
-                     "Only a reviewed image goes to your vision provider. GPT-Live receives a description.")
+            info += ("Choose a vision provider in Models for optional screen tasks." if demo else
+                     "Work… keeps the call open. Share screen… sends one image for description.")
         elif kind == "realtime":
             self.voice_widget.configure(values=VOICES, textvariable=self.voice)
-            info = "OpenAI bills audio and transcription. Optional screen sharing sends one reviewed image to OpenAI."
+            info = "OpenAI bills audio and transcription. Work… keeps the call open. Share screen… sends one reviewed image."
         else:
             self.voice_widget.configure(values=("Windows",), textvariable="")
             self.voice_widget.set("Windows")
@@ -649,10 +666,18 @@ class Desktop:
         self.voice_options.pack_forget()
         self.link_openai.pack_forget()
         if active_chat:
+            self.call.pack_forget()
+            self.work.pack(side="left", before=self.mute)
+            self.mini_dictate.pack_forget()
+            self.mini_work.pack(side="left", before=self.mini_call)
             self.voice_row.pack_forget()
             self.whisper.pack_forget()
             self.captions.pack(before=self.call_row, fill="x", padx=(0, 8), pady=5)
         else:
+            self.work.pack_forget()
+            self.call.pack(side="left", before=self.mute)
+            self.mini_work.pack_forget()
+            self.mini_dictate.pack(side="left", before=self.mini_call)
             self.captions.pack_forget()
             self.whisper.pack(before=self.audio_info, anchor="w", pady=2)
             self.voice_options.pack(fill="x", pady=1)
@@ -666,7 +691,7 @@ class Desktop:
             for w in parent.winfo_children():
                 if isinstance(w, ttk.Frame):
                     set_enabled(w)
-                elif isinstance(w, (ttk.Button, ttk.Entry, ttk.Checkbutton, tk.Text)):
+                elif isinstance(w, (ttk.Button, ttk.Entry, ttk.Checkbutton, ttk.Menubutton, tk.Text)):
                     w.configure(state="disabled" if busy else "readonly" if isinstance(w, ttk.Combobox) else "normal")
         set_enabled(self.body)
         set_enabled(self.bar)
@@ -678,7 +703,8 @@ class Desktop:
             if not jev:
                 self.jf_box.configure(state="disabled")
             if demo:
-                for w in (self.task, self.control, self.deciders, self.probe, self.mic, self.mini_dictate):
+                for w in (self.task, self.control, self.deciders, self.probe, self.mic, self.mini_dictate,
+                          self.workspace.recipes, self.workspace.picker):
                     w.configure(state="disabled")
             if kind == "turn":
                 for w in (self.voice_widget, self.voice_display):
@@ -687,6 +713,8 @@ class Desktop:
                                     and not self.stop.stopped and (kind == "realtime" or
                                     (kind == "gpt_live" and not demo)) else "disabled")
         self.update_request()
+        for w in (self.work, self.mini_work):
+            w.configure(state="normal" if active_chat and not self.calls.active and not self.stop.stopped else "disabled")
         for w in (self.cancel, self.mini_stop):
             w.configure(state="normal" if busy else "disabled")
         for w in (self.mute, self.mini_mute):
@@ -699,7 +727,7 @@ class Desktop:
         available = phrase and not self.calls.active and (not self.stop or chat)
         name = "End & review" if chat else "Use proposed task" if self.last_proposal else "Use last request"
         self.draft.configure(text=name, state="normal" if available else "disabled")
-        key = exact_action(phrase) if available and chat else None
+        key = exact_action(phrase) if available and chat and self.workspace.target is None else None
         for widget in (self.send_key, self.mini_key):
             if key:
                 action = ACTIONS[key]
@@ -752,13 +780,20 @@ class Desktop:
         except (ProviderError, OSError) as exc:
             messagebox.showerror("Codex sign-in", str(exc))
 
-    def make_job(self, kind, apply=False):
+    def make_job(self, kind, apply=False, *, request=None, target=None):
         vendor = self.provider()
-        text = self.text()
-        live = bool(apply or (kind == "run" and self.live.get() and vendor != "fake"))
-        if kind == "run" and vendor != "fake" and exact_action(text):
-            self.pick_shortcut(exact_action(text))
-            kind = "shortcut"
+        text = self.text() if request is None else request
+        live = bool(apply or (request is None and kind == "run" and self.live.get() and vendor != "fake"))
+        if kind == "run" and (vendor != "fake" or request is not None):
+            if request is None:
+                target = self.workspace.target
+            key = exact_action(text)
+            if (target and window_action(target, text)) or (target is None and key):
+                cfg = DesktopConfig("fake:demo", "", 0)
+                cfg.window_target = target
+                return Job("shortcut", cfg, text if target else key, live)
+            if vendor == "fake":
+                raise ValueError("Choose a model before the call for screen tasks, or try an exact shortcut.")
         if kind == "shortcut":
             return Job(kind, DesktopConfig("fake:demo", "", 0), self.shortcut_id, live)
         if kind == "suggest":
@@ -781,10 +816,15 @@ class Desktop:
         if kind in ("run", "probe", "turn", "team", "vision"):
             route = apply_profile(cfg, "" if kind in ("turn", "vision") else text, self.profile.get(),
                                   self.router_models if vendor == "openrouter" else None)
+            if (vendor == "openrouter" and self.router_models is not None and route.model == PRESETS[vendor][-1]
+                    and route.model not in self.router_models):
+                raise ValueError("Astra is absent from the checked OpenRouter catalog. Select another model.")
             if not route.model or not _vendor_has_key(cfg, cfg.provider):
                 raise ValueError("Check your model and provider key in Models.")
         if kind == "run":
             cfg.router_budget_usd = float(self.budget.get())
+            cfg.window_target = target
+            cfg.available_models = self.router_models if vendor == "openrouter" else None
         if kind in ("run", "suggest") and cfg.decider == "jf" and not cfg.api_key("typesafe"):
             raise ValueError("Add a TypeSafe Jev key or select Local rules in Models.")
         if self.local_stt.get():
@@ -799,11 +839,20 @@ class Desktop:
                    self.voice.get(), self.rt_model.get(), pace=self.pace.get())
 
     @staticmethod
+    def action_for(job):
+        window = getattr(job.cfg, "window_target", None)
+        return window_action(window, job.text) if window else ACTIONS[job.text]
+
+    @staticmethod
     def consent(job):
         cfg = job.cfg
         if job.live:
-            target = (f"Send {ACTIONS[job.text].shortcut} to the foreground desktop?" if job.kind == "shortcut" else
-                      f"Let {cfg.provider} control the foreground desktop for this task? It receives the selected screen.")
+            window = getattr(cfg, "window_target", None)
+            name = window.label if window else "the foreground desktop"
+            target = (f"Send {Desktop.action_for(job).shortcut} to {name}?" if job.kind == "shortcut" else
+                      f"Let {cfg.provider} control {name} for this task? It receives the full monitor.")
+            if cfg.decider == "jf":
+                target += " Jev may receive task text and images. Auto may use a faster model."
             return messagebox.askyesno("Allow input once", target + "\n\nMove the mouse or press a key to interrupt.",
                                        default="no")
         prompt = None
@@ -940,6 +989,8 @@ class Desktop:
                 self.level = int(value)
             elif kind == "caption":
                 self.caption.set(value[-126:] or "Listening…")
+            elif kind == "partial_user":
+                self.caption.set(value[-126:])
             elif kind == "shared":
                 self.append(value + "\n")
             elif kind == "new_turn":
@@ -983,6 +1034,7 @@ class Desktop:
     def cancel_task(self):
         if self.stop:
             self.stop.trigger("Stop")
+            self.job.work.cancel("Stop")
             self.status.set("Stopping")
             self.calls.reset()
             self.refresh()

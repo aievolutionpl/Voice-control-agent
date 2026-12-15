@@ -40,6 +40,7 @@ public struct SessionEvents {
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
     public var stoppedByUser: () -> Void = {}
+    public var targetUnavailable: () -> Void = {}
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
@@ -65,11 +66,12 @@ public final class ClientSession {
     var history: FrameHistory
     var frames: [UInt32: Mapping] = [:]
     var latest: Mapping?
+    private var waitingForTarget: SessionCreated?
     private let simulation = Executor(mode: .dryRun)
     private var generation = UUID()
 
     func backend(for command: WireCommand) -> Executor? {
-        guard !stopped, !config.voiceOnly else { return nil }
+        guard !stopped, !config.voiceOnly, config.capture.expectedTarget == nil || latest != nil else { return nil }
         if command.mode == InputMode.dryRun.rawValue { return simulation }
         guard command.mode == config.mode.rawValue,
               config.mode != .drive || config.driveConsent else { return nil }
@@ -95,12 +97,15 @@ public final class ClientSession {
             config.driveConsent = false
             config.captureEnabled = false
             config.targetApp = nil
+            config.capture.targetApp = nil
+            config.capture.expectedTarget = nil
         }
         self.config = config
         self.overlay = overlay
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
         connection = BrainConnection(url: config.brainURL)
         history = FrameHistory(staleMs: config.staleMs)
+        executor.expectedTarget = config.capture.expectedTarget
     }
 
     // MARK: - Lifecycle
@@ -149,6 +154,7 @@ public final class ClientSession {
 
     public func close() {
         stopped = true
+        waitingForTarget = nil
         connection.onEvent = nil
         liveRequested = false
         live = nil
@@ -191,6 +197,7 @@ public final class ClientSession {
             DispatchQueue.main.async {
                 self?.events.log(e)
                 if e.contains("target app exited") { self?.capturing = false }
+                if self?.config.capture.expectedTarget != nil { self?.events.targetUnavailable() }
             }
         }
         capturer = c
@@ -200,6 +207,7 @@ public final class ClientSession {
                 await MainActor.run {
                     self.capturing = false
                     self.events.log("capture failed: \(error.localizedDescription)")
+                    if self.config.capture.expectedTarget != nil { self.events.targetUnavailable() }
                 }
             }
         }
@@ -215,7 +223,8 @@ public final class ClientSession {
     /// started, or the user switches Space, try capture again. Each start()
     /// binds to the new process instance (pid + start time) from scratch.
     func watchTargetApp() {
-        guard config.targetApp != nil, appObservers.isEmpty else { return }
+        // A process picked in the app needs a fresh selection after it exits.
+        guard config.targetApp != nil, config.capture.expectedTarget == nil, appObservers.isEmpty else { return }
         let ws = NSWorkspace.shared.notificationCenter
         let retry: (Notification) -> Void = { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
@@ -264,7 +273,7 @@ public final class ClientSession {
 
     /// Start the always-on live session (voice + screen). Audio then goes to
     /// the live model continuously via `sendAudio`; no `endAudio` needed.
-    public func startLive(provider: String? = nil, voice: String? = nil) {
+    public func startLive(provider: String? = nil, voice: String? = nil, planner: String? = nil) {
         guard !liveRequested else { return }
         if let provider, config.voiceOnly != LiveProviders.voiceOnly(provider) {
             events.log("Live voice and screen access must match the selected provider.")
@@ -272,7 +281,7 @@ public final class ClientSession {
         }
         liveRequested = true
         resumeInput()
-        send(EventType.liveStart, LiveStart(provider: provider, speak: config.speakLive, voice: voice))
+        send(EventType.liveStart, LiveStart(provider: provider, speak: config.speakLive, voice: voice, planner: planner))
     }
 
     public func muteLive(_ muted: Bool) {
@@ -292,7 +301,7 @@ public final class ClientSession {
         // A session with a target app answers about that target only (the
         // process the capture is bound to); the query's own `app` is ignored.
         let target = config.targetApp ?? q.app
-        let bound = config.targetApp != nil ? capturer?.bound : nil
+        let bound = config.targetApp != nil ? (config.capture.expectedTarget ?? capturer?.bound) : nil
         let mapping = latest
         let t0 = Date()
         axWork.async { [weak self] in
@@ -316,6 +325,10 @@ public final class ClientSession {
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
         latest = f.mapping
+        if let hello = waitingForTarget {
+            waitingForTarget = nil
+            events.connected(hello)
+        }
         events.frame(f)
     }
 
@@ -332,7 +345,13 @@ public final class ClientSession {
         let front = Apps.frontmost
         let p = Displays.pointer
         guard !busy else { return }
-        let targetPID = config.targetApp.flatMap { t in capturer?.bound?.pid ?? ScreenCapturer.targetProcess(t)?.processIdentifier }
+        if let pin = config.capture.expectedTarget, !ProcessIdentity.stillBound(pin, current: ProcessIdentity.of(pin.pid)) {
+            events.targetUnavailable()
+            return
+        }
+        let targetPID = config.targetApp.flatMap { t in
+            config.capture.expectedTarget?.pid ?? capturer?.bound?.pid ?? ScreenCapturer.targetProcess(t)?.processIdentifier
+        }
         let frontName = Self.reportedFrontmost(name: front?.localizedName, pid: front?.processIdentifier,
                                                hasTarget: config.targetApp != nil, targetPID: targetPID)
         let s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded())
@@ -356,7 +375,18 @@ public final class ClientSession {
         case EventType.sessionCreated:
             if let c = try? env.payload(SessionCreated.self) {
                 sessionID = c.session
-                events.connected(c)
+                // A minimized or off-screen app may have no usable frame.
+                // Hold requests and Live audio until its first masked frame.
+                if config.capture.expectedTarget != nil, latest == nil {
+                    waitingForTarget = c
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
+                        guard let self, self.waitingForTarget != nil else { return }
+                        self.waitingForTarget = nil
+                        self.events.targetUnavailable()
+                    }
+                } else {
+                    events.connected(c)
+                }
             }
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {

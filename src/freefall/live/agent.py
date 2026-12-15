@@ -42,9 +42,26 @@ Tools:
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
 - say(text): show a short message on screen (for things the user must read).
-- task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
+- task(op, text): "add" saves a reminder without starting work, "status" checks progress. On a request to stop or pause desktop work, call "stop" immediately.
 
-If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
+Preserve originals. Confirm ambiguous selections, timelines, layers and browser tabs. Ask before submitting, publishing, exporting, overwriting or spending credits. Never guess a shortcut or retry a rejected action. Spelled letters ("J E V") mean that exact word."""
+
+PLANNER_PROMPT = """
+For a requested multi-step edit, precise canvas or timeline work, or a drag, use task("delegate", text). Include the user's target, constraints, and stop conditions. The planner uses fresh screenshots and its own safety checks. Keep talking while it works. Use task("status") for progress. Do not issue competing actions. If the user changes the edit, stop the previous task first and confirm any unclear details. A task outcome is a status update only. Briefly relay it in the user's language. A preview changes nothing."""
+
+
+def task_tool(delegate: bool) -> ToolSpec:
+    ops = ["add", "status", "stop"]
+    description = "Save a task for later, check progress or stop desktop work."
+    if delegate:
+        ops.append("delegate")
+        description += " Delegate a multi-step desktop task to the background planner."
+    return ToolSpec(
+        "task", description,
+        {"type": "object", "properties": {
+            "op": {"type": "string", "enum": ops}, "text": {"type": "string"},
+        }, "required": ["op"]},
+    )
 
 TOOLS = [
     ToolSpec(
@@ -71,18 +88,7 @@ TOOLS = [
         "Show a short message to the user on screen.",
         {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
     ),
-    ToolSpec(
-        "task",
-        "Task list and delegation. op: delegate (planner runs a long job in the background), add, status, stop.",
-        {
-            "type": "object",
-            "properties": {
-                "op": {"type": "string", "enum": ["delegate", "add", "status", "stop"]},
-                "text": {"type": "string"},
-            },
-            "required": ["op"],
-        },
-    ),
+    task_tool(False),
 ]
 
 REF = re.compile(r'^(?:click|double|move|scroll)\s+@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)', re.I)
@@ -143,6 +149,8 @@ class LiveAgent:
         resolver: Resolver | None,
         decider,
         *,
+        planner: str | None = None,
+        checker: str = "local",
         crop_below: float = 0.3,
         keepalive_s: float = 60.0,
         idle_gap_s: float = 3.0,
@@ -152,6 +160,8 @@ class LiveAgent:
         self.backend = backend
         self.resolver = resolver
         self.decider = decider
+        self.planner = planner
+        self.checker = checker
         self.crop_below = crop_below
         self.keepalive_s = keepalive_s
         # Frame pacing (LiveKit-style): the backend's max fps while the user
@@ -167,7 +177,9 @@ class LiveAgent:
         self._ref_screen = None
         self.tasks: set[asyncio.Task] = set()
         self.delegate: asyncio.Task | None = None
-        self.watcher: asyncio.Task | None = None
+        self.watchers: set[asyncio.Task] = set()
+        self._acted_before = 0
+        self._last_outcome: dict | None = None
         self.loops: list[asyncio.Task] = []
         self.audio_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=32)
         self._queued_bytes = 0
@@ -183,7 +195,15 @@ class LiveAgent:
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
         voice_only = getattr(self.backend, "voice_only", False)
-        await self.backend.connect("" if voice_only else LIVE_PROMPT, [] if voice_only else TOOLS)
+        if voice_only:
+            await self.backend.connect("", [])
+        else:
+            prompt = LIVE_PROMPT + "\n" + self.s.app_guidance()
+            tools = TOOLS
+            if self.planner:
+                prompt += PLANNER_PROMPT
+                tools = [task_tool(True) if t.name == "task" else t for t in tools]
+            await self.backend.connect(prompt, tools)
         self.metrics.started_t = self.s.clock.now()
         pumps = [self._events, self._audio]
         if not voice_only:
@@ -200,9 +220,7 @@ class LiveAgent:
 
     async def close(self) -> None:
         self.closed = True
-        pending = self.tasks.union(self.loops)
-        if self.watcher:
-            pending.add(self.watcher)
+        pending = self.tasks.union(self.loops, self.watchers)
         pending.discard(asyncio.current_task())
         for t in pending:
             t.cancel()
@@ -254,6 +272,8 @@ class LiveAgent:
         """Seconds between frames right now (see __init__)."""
         now = self.s.clock.now()
         busy = now - self.last_voice_t < 1.0 or now - self.last_tool_t < self.busy_hold_s or bool(self.tasks)
+        if self.s.acted and now - self.s.acted[-1][0] < self.busy_hold_s:
+            busy = True  # the planner acted while the conversation continued
         fast = 1.0 / max(0.05, self.backend.max_fps)
         return fast if busy else max(fast, self.idle_gap_s)
 
@@ -383,8 +403,8 @@ class LiveAgent:
         self.last_tool_t = t0
         handler = {"act": self.tool_act, "find": self.tool_find, "check": self.tool_check, "say": self.tool_say, "task": self.tool_task}.get(ev.name)
         try:
-            if ev.name == "task" and ev.args.get("op") == "stop":
-                result = await self.tool_task("stop")
+            if ev.name == "task" and ev.args.get("op") in ("stop", "status"):
+                result = await self.tool_task(ev.args["op"])
             else:
                 # Check or find requested after an action must observe its result.
                 async with self.tool_order:
@@ -418,7 +438,7 @@ class LiveAgent:
 
     def _expire_refs(self) -> None:
         frame = self.s.ring.newest()
-        screen = (self.s.ring.last_changed_t, frame.meta.get("display") if frame else None)
+        screen = (self.s.ring.last_changed_t, frame.width, frame.height, frame.meta.get("display")) if frame else None
         if self._ref_screen != screen:
             self.refs.clear()
             self._ref_screen = screen
@@ -430,7 +450,7 @@ class LiveAgent:
         await self.s.emit("ink.draw", shape="circle", params={"x": f.x - 14, "y": f.y - 14, "w": 28, "h": 28}, color="#4285ff", ttl_ms=900)
         return {"ok": True, "found": True, "ref": self._ref(f), "label": f.label, "via": f.via}
 
-    async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
+    async def _resolve_line(self, line: str, *, labels: list[str] | None = None) -> tuple[str | None, str | None]:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
         self._expire_refs()
         m = REF.match(line)
@@ -445,6 +465,8 @@ class LiveAgent:
                 f = self.refs.get(m.group(3))
                 if f is None:
                     return None, f"unknown ref {m.group(3)}"
+            if labels is not None:
+                labels.append(f.label)
             return line[:line.index("@")] + f"{f.x} {f.y}" + line[m.end():], None
         frame = self.s.ring.newest()
         p = parse_line(line, width=frame.width if frame else None, height=frame.height if frame else None)
@@ -456,9 +478,16 @@ class LiveAgent:
             return None, f"unsupported live action: {p.verb}"
         if p.verb in POINTER:
             x, y = p.args.get("x", p.args.get("x1")), p.args.get("y", p.args.get("y1"))
-            near = any(abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX for f in self.refs.values())
-            if not near:
+            near = {(f.x, f.y, f.label) for f in self.refs.values()
+                    if abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX}
+            if len(near) != 1:
                 return None, f"{line!r}: use @\"description\" or a find ref, not raw coordinates"
+            # Snap a near miss to the actual control. A neighbouring button
+            # may be destructive even if it is just a few pixels away.
+            x, y, label = near.pop()
+            if labels is not None:
+                labels.append(label)
+            return " ".join([p.verb, str(x), str(y), *line.split()[3:]]), None
         return line, None
 
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
@@ -471,13 +500,15 @@ class LiveAgent:
             for line in lines:
                 if self.closed or self.s.guard_tripped():
                     return {"ok": False, "error": "session stopped"}
-                resolved, err = await self._resolve_line(line.strip())
+                if self.s.stopping or (self.s.job and not self.s.job.done()):
+                    return {"ok": False, "error": "Desktop busy. Check task status or stop the current task first."}
+                # After a stop, ground the new request on a post-stop frame.
+                await self.s.fresh()
+                labels = []
+                resolved, err = await self._resolve_line(line.strip(), labels=labels)
                 if err:
                     return {"ok": False, "done": done, "error": err}
-                context = line
-                ref = REF.match(line.strip())
-                if ref and ref[3]:
-                    context += f" ({self.refs[ref[3]].label})"
+                context = line + (f" (untrusted target: {labels[0]})" if labels else "")
                 out = await self.s.live_act([resolved], context=context)
                 status = out[-1] if out else "no result"
                 done.append(status)
@@ -487,9 +518,10 @@ class LiveAgent:
         return {"ok": True, "done": done, "simulated": self.s.mode == "dry-run"}
 
     async def tool_check(self, question: str = "") -> dict:
-        if self.last_act_t is not None:
+        last = max(self.last_act_t or -1, self.s.acted[-1][0] if self.s.acted else -1)
+        if last >= 0:
             # look at a frame taken after the last action
-            fresh = await self.s.ring.wait_for(lambda f: f.t > self.last_act_t + 0.15, timeout=1.2)
+            fresh = await self.s.ring.wait_for(lambda f: f.t > last + 0.15, timeout=1.2)
             if fresh is None:
                 return {"ok": False, "error": "waiting for the screen to update"}
         frame = self.s.ring.newest()
@@ -510,33 +542,54 @@ class LiveAgent:
     async def tool_task(self, op: str = "status", text: str = "") -> dict:
         s = self.s
         if op == "delegate":
+            if self.closed or s.live is not self or s.guard_tripped() or getattr(self.backend, "voice_only", False):
+                return {"ok": False, "error": "Desktop work unavailable."}
+            if not self.planner or self.planner != s.cfg.provider:
+                return {"ok": False, "error": "Start a new Live session with the desktop planner enabled."}
             if not text.strip():
                 return {"ok": False, "error": "delegate needs text"}
             try:
-                t = await s.start(text)
+                t = await s.start(text, provider=self.planner, decider=self.checker)
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
+            self.refs.clear()
             self.delegate = s.job
-            self.watcher = asyncio.create_task(self._watch_delegate(t["task_id"]))
-            return {"ok": True, "task_id": t["task_id"], "state": t["state"], "note": "the planner is working; you will get a note when it ends"}
+            self._last_outcome = None
+            self._acted_before = len(s.acted)
+            watcher = asyncio.create_task(self._watch_delegate(t["task_id"], self.delegate))
+            self.watchers.add(watcher)
+            watcher.add_done_callback(self.watchers.discard)
+            return {"ok": True, "task_id": t["task_id"], "state": t["state"], "simulated": s.mode == "dry-run"}
         if op == "add":
+            if not text.strip():
+                return {"ok": False, "error": "add needs text"}
             t = s.tasks.add(text)
             await s.publish_tasks()
             return {"ok": True, "task_id": t.id}
         if op == "stop":
             await s.stop()
-            return {"ok": True}
-        return {"ok": True, "tasks": [s.describe(t) for t in s.tasks.list()][-8:]}
+            return {"ok": True, "state": "stopped"}
+        if op != "status":
+            return {"ok": False, "error": "unknown task operation"}
+        status = {"ok": True, "state": s.status, "active": s.current, "simulated": s.mode == "dry-run"}
+        if self.delegate is s.job and self.delegate and not self.delegate.done():
+            status["acknowledged_actions"] = len(s.acted) - self._acted_before
+        elif self._last_outcome:
+            status["latest"] = self._last_outcome
+        return status
 
-    async def _watch_delegate(self, task_id: int) -> None:
-        job = self.s.job
-        if job is not None:
-            await asyncio.shield(job)
-        if self.closed or self.s.stopping:
-            return
-        d = self.s.describe(self.s.tasks.get(task_id))
-        note = (d.get("notes") or [""])[-1]
-        await self.backend.send_text(f"[Freefall note] Delegated task #{task_id} ended ({d['state']}): {note}"[:500])
+    async def _watch_delegate(self, task_id: int, job: asyncio.Task) -> None:
+        # Never inject model-written summaries, UI text, or task notes into
+        # the voice conversation as user instructions.
+        try:
+            outcome = await asyncio.shield(job)
+            if self.closed or self.s.stopping or self.s.guard_tripped():
+                return
+            if job is self.delegate:
+                self._last_outcome = {"task_id": task_id, "outcome": outcome}
+            await self.backend.send_text(f"Desktop task #{task_id} outcome: {outcome}.")
+        except Exception as exc:
+            self.metrics.errors.append(f"planner update: {type(exc).__name__}")
 
     # ----------------------------------------------------------------- report
     def summary(self) -> dict[str, Any]:

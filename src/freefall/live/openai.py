@@ -12,6 +12,7 @@ import asyncio
 import base64
 import json
 import ssl
+from collections import deque
 from typing import Any, AsyncIterator, Sequence
 from urllib.parse import urlencode
 
@@ -77,6 +78,8 @@ class OpenAIRealtimeBackend:
         self.frames_sent = 0
         self.reconnects = 0
         self._interrupted = False
+        self._responding = False
+        self._updates: deque[str] = deque(maxlen=4)
         self._pending: dict[str, set[str]] = {}
 
     def url(self) -> str:
@@ -168,6 +171,12 @@ class OpenAIRealtimeBackend:
         return True
 
     async def send_text(self, text: str) -> None:
+        if self.vendor == "openai":
+            # Planner completion can race the user, tool outputs, or an
+            # active reply. Wait for an idle turn without blocking the job.
+            self._updates.append(text)
+            await self._announce_updates()
+            return
         await self._send(
             {
                 "type": "conversation.item.create",
@@ -176,8 +185,27 @@ class OpenAIRealtimeBackend:
         )
         await self._send({"type": "response.create"})
 
+    async def _announce_updates(self) -> None:
+        if not self._updates or self._interrupted or self._responding or self._pending:
+            return
+        self._responding = True
+        notes = " ".join(self._updates)
+        self._updates.clear()
+        # A status update cannot start another chain of tools or become a
+        # synthetic user instruction in the conversation history.
+        await self._send({
+            "type": "response.create",
+            "response": {
+                "tool_choice": "none",
+                "instructions": (
+                    "Briefly report this desktop status in the user's language. "
+                    "A preview changes nothing. Never claim unverified work succeeded. " + notes
+                ),
+            },
+        })
+
     async def send_tool_result(self, call_id: str, name: str, result: dict) -> None:
-        pending = self._pending.pop(call_id, None)
+        pending = self._pending.get(call_id)
         if self.vendor == "openai" and pending is None:
             return  # stale result from a previous utterance
         await self._send(
@@ -187,8 +215,10 @@ class OpenAIRealtimeBackend:
             }
         )
         if pending is not None:
+            self._pending.pop(call_id, None)
             pending.discard(call_id)
         if not pending and not self._interrupted:
+            self._responding = True
             await self._send({"type": "response.create"})
 
     def interrupt(self) -> None:
@@ -227,6 +257,7 @@ class OpenAIRealtimeBackend:
             kind = ev.get("type", "")
             if kind == "response.created":
                 self._interrupted = False
+                self._responding = True
             elif kind in ("response.output_text.delta", "response.output_audio_transcript.delta") and not self._interrupted:
                 yield LiveEvent("transcript_out", text=ev.get("delta", ""))
             elif kind == "response.output_audio.delta" and not self._interrupted:
@@ -248,6 +279,7 @@ class OpenAIRealtimeBackend:
                     args = {"_raw": ev.get("arguments")}
                 yield LiveEvent("tool_call", call_id=ev.get("call_id", ""), name=ev.get("name", ""), args=args)
             elif kind == "response.done":
+                self._responding = False
                 resp = ev.get("response") or {}
                 if resp.get("status") == "cancelled":
                     yield LiveEvent("interrupted")
@@ -257,11 +289,22 @@ class OpenAIRealtimeBackend:
                         yield LiveEvent("closed")
                         return
                     if not self._interrupted:
-                        for call in self._calls(resp.get("output") or []):
-                            yield call
+                        calls = self._calls(resp.get("output") or [])
+                        stop = next((c for c in calls if c.name == "task" and c.args.get("op") == "stop"), None)
+                        if stop:
+                            # Stop wins over every action in the same turn.
+                            # Still answer each call so the conversation resumes.
+                            yield stop
+                            for call in calls:
+                                if call is not stop:
+                                    await self.send_tool_result(call.call_id, call.name, {"ok": False, "error": "stopped"})
+                        else:
+                            for call in calls:
+                                yield call
                 if resp.get("usage"):
                     yield LiveEvent("usage", usage=usage_from(resp["usage"]))
                 yield LiveEvent("turn_complete")
+                await self._announce_updates()
             elif kind == "error":
                 yield LiveEvent("error", text="Realtime session error.")
                 yield LiveEvent("closed")

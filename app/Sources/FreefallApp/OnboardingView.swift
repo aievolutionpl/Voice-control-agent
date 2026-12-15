@@ -147,6 +147,7 @@ struct OnboardingView: View {
             .labelsHidden().frame(width: 136)
             TextField("Model", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder)
                 .disabled(chosen.scripted)
+            DesktopPresets(state: state)
         }
         if let account = chosen.keyAccount {
             KeychainField(state: state, account: account).id(account)
