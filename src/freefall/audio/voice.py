@@ -16,6 +16,7 @@ from typing import AsyncIterator, Awaitable, Callable
 
 from ..decide import base as dq
 from ..decide.base import Decider
+from ..decide.local import LocalDecider, risk_level
 from .stt import STT
 from .vad import EnergyVAD
 
@@ -51,22 +52,28 @@ class VoicePipeline:
     on_intent: Callable[[str], Awaitable[None] | None] | None = None
     on_final: Callable[[str], Awaitable[None] | None] | None = None
 
-    async def _addressed(self, text: str, partial: bool = False) -> tuple[float | None, float]:
+    async def _addressed(self, text: str, partial: bool = False) -> tuple[float, float]:
         """P(addressed to agent). For partials, batch `intent_complete` in the
         same call and return the smaller of the two probabilities, so we only
         act early once the request itself is already clear."""
-        if self.decider is None:
-            return 1.0, 0.0
+        if partial and risk_level(text, levels=2) == 1:
+            return 0.0, 0.0  # consequential requests must wait for the full transcript
         questions = [dq.addressed_to_agent()]
         if partial:
             questions.append(INTENT_COMPLETE)
         t0 = time.perf_counter()
         try:
-            answers = await asyncio.wait_for(self.decider.decide(questions, text=text), 5.0)
-            probs = [a.probability for a in answers if a.probability is not None]
-            return (min(probs) if probs else None), (time.perf_counter() - t0) * 1000
+            decider = self.decider or LocalDecider()
+            answers = await asyncio.wait_for(decider.decide(questions, text=text), 5.0)
+            if len(answers) != len(questions) or any(
+                a.name != q.name or a.probability is None or not 0 <= a.probability <= 1
+                for a, q in zip(answers, questions)
+            ):
+                raise ValueError("Incomplete voice decision")
         except Exception:
-            return None, (time.perf_counter() - t0) * 1000
+            # A failed remote decision is not evidence that speech is for us.
+            answers = await LocalDecider().decide(questions, text=text)
+        return min(a.probability or 0.0 for a in answers), (time.perf_counter() - t0) * 1000
 
     async def _emit(self, cb, text: str) -> None:
         if cb is None:
@@ -95,30 +102,44 @@ class VoicePipeline:
             if self._fired or len(text.split()) < self.min_words_for_intent:
                 return
             p, dms = await self._addressed(text, partial=True)
-            if p is not None and p >= self.act_threshold and not self._fired:
+            if p >= self.act_threshold and not self._fired:
                 self._fired = True
                 self.events.append(VoiceEvent("intent", text, time.monotonic() - start, p, stt_ms, dms))
                 await self._emit(self.on_intent, text)
 
-        async for pcm, rate in chunks:
-            if vad is None:
-                vad = EnergyVAD(rate=rate)
-            for ev in vad.feed(pcm):
-                if ev.kind == "start":
-                    last_partial = time.monotonic()
-                    self._fired = False
-                elif ev.kind == "speech":
-                    if time.monotonic() - last_partial >= self.partial_every_s and (pending is None or pending.done()):
+        async def finish(pcm: bytes, rate: int) -> None:
+            nonlocal pending
+            # A late partial must never start an action after the final
+            # transcript was rejected or the next utterance already began.
+            if pending is not None:
+                if not self._fired:
+                    pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+                pending = None
+            await self._final(pcm, rate, start)
+            self._fired = False
+
+        try:
+            async for pcm, rate in chunks:
+                if vad is None:
+                    vad = EnergyVAD(rate=rate)
+                for ev in vad.feed(pcm):
+                    if ev.kind == "start":
                         last_partial = time.monotonic()
-                        pending = asyncio.create_task(partial(ev.pcm, rate))
-                elif ev.kind == "end":
-                    await self._final(ev.pcm, rate, start)
-                    self._fired = False
-        if vad is not None:
-            for ev in vad.flush():
-                await self._final(ev.pcm, rate, start)
-        if pending is not None:
-            await pending
+                        self._fired = False
+                    elif ev.kind == "speech" and not self._fired:
+                        if time.monotonic() - last_partial >= self.partial_every_s and (pending is None or pending.done()):
+                            last_partial = time.monotonic()
+                            pending = asyncio.create_task(partial(ev.pcm, rate))
+                    elif ev.kind == "end":
+                        await finish(ev.pcm, rate)
+            if vad is not None:
+                for ev in vad.flush():
+                    await finish(ev.pcm, vad.rate)
+        finally:
+            if pending is not None:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
         return self.events
 
     async def _final(self, pcm: bytes, rate: int, start: float) -> None:
@@ -133,10 +154,10 @@ class VoicePipeline:
             return
         fired = self._fired
         p, dms = (1.0, 0.0) if fired else await self._addressed(text)
-        kind = "final" if (p is None or p >= 0.5) else "ignored"
+        kind = "final" if p >= 0.5 else "ignored"
         self.events.append(VoiceEvent(kind, text, time.monotonic() - start, p, stt_ms, dms))
         if kind == "final":
-            if not self._fired:  # re-check: a partial may have fired meanwhile
+            if not self._fired:
                 self._fired = True
                 await self._emit(self.on_intent, text)
             await self._emit(self.on_final, text)

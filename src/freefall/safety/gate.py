@@ -104,6 +104,17 @@ class SafetyGate:
             DENY_TEXT.search(cmd.args["text"]) or (self.windows and WINDOWS_DENY_TEXT.search(cmd.args["text"]))
         ):
             return Verdict("deny", "dangerous shell text")
+        if self.windows:
+            # A native confirmation dialog moves focus and the pointer. Never
+            # open it with a synthetic modifier or mouse button still held.
+            if cmd.verb == "hold":
+                return Verdict("deny", "use a single press or drag on Windows")
+            if cmd.verb == "type":
+                text = cmd.args["text"]
+                if any(ord(c) < 32 and c not in "\r\n\t" for c in text):
+                    return Verdict("deny", "unsupported control character")
+                if any(c in text for c in "\r\n\t"):
+                    return Verdict("confirm", "typing Enter or Tab may submit or change focus")
         if cmd.verb == "drag" or (cmd.verb == "hold" and cmd.args["key"] != "mouse"):
             return Verdict("confirm", "persistent input or drag")
         if cmd.verb == "press":
@@ -141,8 +152,11 @@ class SafetyGate:
                 answers = await asyncio.wait_for(
                     self.decider.decide([question], text=text, images=images), timeout=self.timeout_s
                 )
-                backend = getattr(self.decider, "name", "decider")
+                if len(answers) != 1 or answers[0].score is None:
+                    raise ValueError("missing risk decision")
+                backend = answers[0].backend or getattr(self.decider, "name", "decider")
             except Exception as exc:
+                answers = None
                 backend = f"local (decider failed: {type(exc).__name__})"
         if answers is None:
             answers = await self.fallback.decide([question], text=text)

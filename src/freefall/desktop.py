@@ -14,6 +14,7 @@ from tkinter.scrolledtext import ScrolledText
 
 from .cli import _run_async, _vendor_has_key, build_parser
 from .config import Config, split_spec
+from .connections import DECIDERS, DesktopConfig, openrouter_diagnostics
 from .safety import KillSwitch
 
 MODELS = {
@@ -24,20 +25,8 @@ MODELS = {
     "Anthropic": "anthropic:claude-haiku-4-5",
     "Ollama": "ollama:gemma3",
     "LM Studio": "lmstudio:local-model",
+    "Własny agent": "openai-compatible:local-model",
 }
-
-
-class DesktopConfig(Config):
-    """The typed key is intentionally outside the dataclass fields and logs."""
-    def __init__(self, spec: str, secret: str, display: int):
-        super().__init__(provider=spec, decider="local", display=display,
-                         runs_dir=str(Path.home() / ".freefall" / "runs"))
-        self._secret = secret
-
-    def api_key(self, vendor):
-        if self._secret and vendor == split_spec(self.provider)[0]:
-            return self._secret
-        return super().api_key(vendor)
 
 
 class Output:
@@ -78,7 +67,11 @@ async def dictate(cfg: Config, stop: KillSwitch) -> str:
 class Desktop:
     def __init__(self, root: tk.Tk):
         self.root = root
-        root.title("Freefall  •  Windows")
+        root.title("Voice-control-agent  •  Windows")
+        from PIL import Image, ImageTk
+        with Image.open(Path(__file__).with_name("agent.ico")) as icon:
+            self.icon = ImageTk.PhotoImage(icon.resize((48, 48)))
+        root.iconphoto(True, self.icon)
         root.configure(background="#f3f5fa")
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.output = Output()
@@ -90,6 +83,10 @@ class Desktop:
         self.key = tk.StringVar()
         self.display = tk.StringVar()
         self.live = tk.BooleanVar()
+        self.endpoint = tk.StringVar(value="http://localhost:8000/v1")
+        self.decision = tk.StringVar(value=next(iter(DECIDERS)))
+        self.jf_key = tk.StringVar()
+        self.router_models = []
 
         style = ttk.Style(root)
         style.theme_use("clam")
@@ -107,15 +104,18 @@ class Desktop:
         body = ttk.Frame(root, padding=(22, 14, 22, 18))
         body.pack(fill="both", expand=True)
         body.columnconfigure(1, weight=1)
-        body.rowconfigure(9, weight=1)
-        ttk.Label(body, text="Freefall", style="Title.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(body, textvariable=self.status, style="Status.TLabel").grid(row=0, column=1, columnspan=2, sticky="e")
+        body.rowconfigure(11, weight=1)
+        title = ttk.Frame(body)
+        title.grid(row=0, column=0, columnspan=3, sticky="ew")
+        ttk.Label(title, image=self.icon).pack(side="left", padx=(0, 10))
+        ttk.Label(title, text="Voice-control-agent", style="Title.TLabel").pack(side="left")
+        ttk.Label(title, textvariable=self.status, style="Status.TLabel").pack(side="right")
         for col, label in enumerate(("Dostawca", "Model", "Ekran")):
             ttk.Label(body, text=label).grid(row=1, column=col, sticky="w", pady=(12, 4))
         self.choices = ttk.Combobox(body, state="readonly", values=list(MODELS), textvariable=self.vendor, width=15)
         self.choices.grid(row=2, column=0, sticky="ew", padx=(0, 10))
         self.choices.bind("<<ComboboxSelected>>", self.select)
-        self.model_box = ttk.Entry(body, textvariable=self.model, width=31)
+        self.model_box = ttk.Combobox(body, textvariable=self.model, width=36, height=14)
         self.model_box.grid(row=2, column=1, sticky="ew", padx=(0, 10))
         self.screens = ttk.Combobox(body, textvariable=self.display, state="readonly", width=16,
                                     values=self.screen_names())
@@ -124,17 +124,34 @@ class Desktop:
         ttk.Label(body, text="Klucz API", style="Info.TLabel").grid(row=3, column=0, sticky="w", pady=9)
         self.key_box = ttk.Entry(body, textvariable=self.key, show="•")
         self.key_box.grid(row=3, column=1, sticky="ew", padx=(0, 10), pady=9)
-        ttk.Label(body, text="Tylko w pamięci", style="Info.TLabel").grid(row=3, column=2, sticky="w")
-        ttk.Label(body, text="Zadanie").grid(row=4, column=0, sticky="w")
+        self.key_hint = ttk.Label(body, text="Tylko w pamięci", style="Info.TLabel")
+        self.key_hint.grid(row=3, column=2, sticky="w")
+        self.check = ttk.Button(body, text="Sprawdź API", command=lambda: self.start(check=True))
+        self.check.grid(row=3, column=2, sticky="ew")
+        self.endpoint_hint = ttk.Label(body, text="Adres API")
+        self.endpoint_hint.grid(row=4, column=0, sticky="w")
+        self.address = ttk.Entry(body, textvariable=self.endpoint)
+        self.address.grid(row=4, column=1, columnspan=2, sticky="ew", pady=(0, 8))
+        ttk.Label(body, text="Ocena decyzji").grid(row=5, column=0, sticky="w")
+        options = ttk.Frame(body)
+        options.grid(row=5, column=1, columnspan=2, sticky="ew", pady=(0, 8))
+        self.deciders = ttk.Combobox(options, values=list(DECIDERS), textvariable=self.decision, width=19,
+                                     state="readonly")
+        self.deciders.pack(side="left")
+        self.deciders.bind("<<ComboboxSelected>>", lambda _: self.refresh())
+        self.jf_label = ttk.Label(options, text="Klucz JF", style="Info.TLabel")
+        self.jf_box = ttk.Entry(options, textvariable=self.jf_key, show="•", width=16)
+        self.decision_hint = ttk.Label(options, style="Info.TLabel")
+        ttk.Label(body, text="Zadanie").grid(row=6, column=0, sticky="w")
         self.mic = ttk.Button(body, text="Dyktuj · OpenAI", command=lambda: self.start(voice=True))
-        self.mic.grid(row=4, column=1, columnspan=2, sticky="e")
+        self.mic.grid(row=6, column=1, columnspan=2, sticky="e")
         self.task = tk.Text(body, height=3, width=50, font=("Segoe UI", 11), wrap="word", padx=10, pady=8,
                             foreground=ink, relief="flat", highlightthickness=1, highlightbackground="#becae0")
-        self.task.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(6, 8))
+        self.task.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(6, 8))
         self.notice = ttk.Label(body, style="Info.TLabel", wraplength=560)
-        self.notice.grid(row=6, column=0, columnspan=3, sticky="w")
+        self.notice.grid(row=8, column=0, columnspan=3, sticky="w")
         actions = ttk.Frame(body)
-        actions.grid(row=7, column=0, columnspan=3, sticky="ew", pady=14)
+        actions.grid(row=9, column=0, columnspan=3, sticky="ew", pady=14)
         self.control = ttk.Checkbutton(actions, text="Steruj myszą i klawiaturą", variable=self.live,
                                        command=self.update_mode)
         self.control.pack(side="left")
@@ -142,12 +159,12 @@ class Desktop:
         self.run.pack(side="right")
         self.cancel = ttk.Button(actions, text="Zatrzymaj", command=self.cancel_task, state="disabled")
         self.cancel.pack(side="right", padx=8)
-        ttk.Label(body, text="Przebieg").grid(row=8, column=0, sticky="w")
+        ttk.Label(body, text="Przebieg").grid(row=10, column=0, sticky="w")
         ttk.Label(body, text="Esc × 2 zatrzymuje zadanie", style="Info.TLabel").grid(
-            row=8, column=1, columnspan=2, sticky="e")
+            row=10, column=1, columnspan=2, sticky="e")
         self.log = ScrolledText(body, font=("Consolas", 9), width=65, height=8, wrap="word", relief="flat",
                                 padx=10, pady=8, bg="#132039", fg="#d5e5ff", state="disabled")
-        self.log.grid(row=9, column=0, columnspan=3, sticky="nsew", pady=(6, 0))
+        self.log.grid(row=11, column=0, columnspan=3, sticky="nsew", pady=(6, 0))
         self.task.insert("1.0", "Przesuń kursor, kliknij i wpisz tekst w symulacji.")
         self.select()
         self.append("Wybierz „Uruchom demo”, aby zobaczyć symulację bez klucza API.\n")
@@ -180,6 +197,8 @@ class Desktop:
                 self.task.delete("1.0", "end")
                 self.task.insert("1.0", "Przesuń kursor, kliknij i wpisz tekst w symulacji.")
         self.model.set(split_spec(MODELS[self.vendor.get()])[1])
+        self.model_box.configure(values=self.router_models if self.vendor.get() == "OpenRouter" else [])
+        self.decision.set(next(iter(DECIDERS)))
         self.live.set(False)
         self.refresh()
 
@@ -190,12 +209,42 @@ class Desktop:
             widget.configure(state="disabled" if busy else "readonly")
         for widget in (self.model_box, self.control, self.task):
             widget.configure(state="disabled" if busy or demo else "normal")
+        self.deciders.configure(state="disabled" if busy or demo else "readonly")
+        self.address.configure(state="disabled" if busy else "normal")
+        self.check.configure(state="disabled" if busy else "normal")
+        self.jf_box.configure(state="disabled" if busy else "normal")
+        for widget in (self.address, self.endpoint_hint):
+            widget.grid() if vendor == "openai-compatible" else widget.grid_remove()
+        if vendor == "openrouter":
+            self.key_hint.grid_remove()
+            self.check.grid()
+        else:
+            self.check.grid_remove()
+            self.key_hint.grid()
+        policy = DECIDERS[self.decision.get()]
+        if policy == "jf":
+            self.decision_hint.pack_forget()
+            self.jf_label.pack(side="left", padx=8)
+            self.jf_box.pack(side="left", fill="x", expand=True)
+        else:
+            self.jf_label.pack_forget()
+            self.jf_box.pack_forget()
+            self.decision_hint.configure(text="Bez dodatkowego API" if policy == "local" else "Dodatkowe zapytania do modelu")
+            self.decision_hint.pack(side="left", padx=8)
         self.key_box.configure(state="disabled" if busy or demo or vendor in {"ollama", "lmstudio"} else "normal")
         self.mic.configure(state="disabled" if busy or demo else "normal")
         self.run.configure(state="disabled" if busy else "normal")
         self.cancel.configure(state="normal" if busy else "disabled")
-        self.notice.configure(text="Demo symuluje kliknięcia i pisanie. Obraz ekranu zostaje na komputerze."
-                              if demo else "Wybrany model otrzyma obraz całego ekranu i treść zadania także w trybie planowania.")
+        notice = "Model otrzyma obraz całego monitora i treść zadania także w symulacji."
+        if demo:
+            notice = "Demo symuluje kliknięcia i pisanie. Obraz ekranu zostaje na komputerze."
+        elif policy == "jf":
+            notice += " JF może też wysłać obraz do TypeSafe."
+        elif vendor == "openrouter":
+            notice += " „Sprawdź API” pobiera modele i weryfikuje podany klucz bez wysyłania ekranu."
+        elif vendor == "openai-compatible":
+            notice += " Wybierz zaufany serwer zgodny z OpenAI Chat Completions."
+        self.notice.configure(text=notice)
         self.update_mode()
 
     def append(self, text):
@@ -204,44 +253,79 @@ class Desktop:
         self.log.see("end")
         self.log.configure(state="disabled")
 
-    def start(self, voice=False):
+    def start(self, voice=False, check=False):
         if self.stop:
             return
         vendor = split_spec(MODELS[self.vendor.get()])[0]
-        spec = vendor + ":" + self.model.get().strip()
-        cfg = DesktopConfig(spec, self.key.get().strip(), self.screens.current())
+        model = self.model.get().strip().removeprefix(vendor + ":")
+        spec = vendor + ":" + model
+        try:
+            endpoint = self.endpoint.get().strip() if vendor == "openai-compatible" else ""
+            if vendor == "openai-compatible" and not endpoint:
+                raise ValueError("Wpisz bazowy adres API swojego agenta.")
+            cfg = DesktopConfig(spec, self.key.get().strip(), self.screens.current(),
+                                decider=DECIDERS[self.decision.get()], jf_key=self.jf_key.get().strip(),
+                                endpoint=endpoint)
+        except ValueError as exc:
+            messagebox.showerror("Adres API", str(exc))
+            return
         task = "demo" if vendor == "fake" else self.task.get("1.0", "end").strip()
-        live = self.live.get() and not voice
-        if voice:
+        live = self.live.get() and not (voice or check)
+        if check:
+            if vendor != "openrouter":
+                return
+        elif voice:
             if not cfg.api_key("openai"):
                 messagebox.showinfo("Dyktowanie", "Podaj klucz w sekcji OpenAI lub ustaw OPENAI_API_KEY.")
                 return
             if not messagebox.askokcancel("Dyktowanie", "Wysłać jedną wypowiedź do OpenAI? Po pauzie zobaczysz tekst zadania."):
                 return
         else:
-            if not task or not self.model.get().strip() or not _vendor_has_key(cfg, spec):
-                messagebox.showinfo("Freefall", "Sprawdź nazwę modelu, treść zadania i klucz API dostawcy.")
+            if cfg.decider == "jf" and not cfg.api_key("typesafe"):
+                messagebox.showinfo("JF", "Podaj klucz JF lub ustaw TYPESAFE_API_KEY.")
+                return
+            if not task or not model or not _vendor_has_key(cfg, spec):
+                messagebox.showinfo("Voice-control-agent", "Sprawdź nazwę modelu, treść zadania i klucz API dostawcy.")
                 return
             if live and (vendor == "fake" or not messagebox.askyesno(
-                "Freefall", "Zezwolić na sterowanie komputerem? Ruch myszy lub klawisz przerwie zadanie. "
+                "Voice-control-agent", "Zezwolić na sterowanie komputerem? Ruch myszy lub klawisz przerwie zadanie. "
                 "Po zminimalizowaniu okna odczekaj chwilę.", default="no"
             )):
                 return
         self.stop = KillSwitch()
-        self.status.set("Słucham…" if voice else "Wykonywanie…" if live else "Symulacja…")
+        self.status.set("Łączenie…" if check else "Słucham…" if voice else "Wykonywanie…" if live else "Symulacja…")
         self.live.set(False)
         self.refresh()
         self.log.configure(state="normal")
         self.log.delete("1.0", "end")
         self.log.configure(state="disabled")
-        if not voice and vendor != "fake":
+        worker = threading.Thread(target=self.worker, args=(cfg, task, voice, live, check, self.stop))
+        if not (voice or check) and vendor != "fake":
             self.root.iconify()
-        threading.Thread(target=self.worker, args=(cfg, task, voice, live, self.stop), daemon=False).start()
+            self.root.after(40, self.launch_hidden, worker, time.monotonic() + 2.0)
+        else:
+            worker.start()
 
-    def worker(self, cfg, task, voice, live, stop):
+    def launch_hidden(self, worker, deadline):
+        # Wait for the window manager instead of sleeping a fixed 700 ms.
+        if self.stop.stopped or time.monotonic() >= deadline:
+            self.output.events.put(("end", "Zatrzymano"))
+        elif self.root.winfo_viewable():
+            self.root.after(30, self.launch_hidden, worker, deadline)
+        else:
+            self.root.after(100, worker.start)
+
+    def worker(self, cfg, task, voice, live, check, stop):
         state = "Zakończono"
         try:
-            if voice:
+            if check:
+                valid, models = asyncio.run(openrouter_diagnostics(cfg))
+                if not stop.stopped:
+                    self.output.events.put(("models", models))
+                    state = "Klucz poprawny" if valid else "Pobrano modele"
+                    message = "Klucz poprawny." if valid else "Brak klucza. Pobrano publiczną listę."
+                    self.output.write(f"{message} Modele z obsługą obrazu w polu Model ({len(models)}).\n")
+            elif voice:
                 text = asyncio.run(dictate(cfg, stop))
                 if text and not stop.stopped:
                     self.output.events.put(("task", text))
@@ -252,9 +336,6 @@ class Desktop:
                 args = build_parser().parse_args(["run", "--live" if live else "--dry-run"])
                 args.text = task
                 cfg.dry_run = not live
-                # Allow time for the desktop to restore focus after minimization.
-                if cfg.provider != "fake:demo":
-                    time.sleep(0.7)
                 if not stop.stopped:
                     code = asyncio.run(_run_async(args, cfg, output=self.output, stop=stop))
                     if code:
@@ -280,6 +361,11 @@ class Desktop:
                 self.status.set(value)
                 self.refresh()
                 self.root.deiconify()
+            elif kind == "models":
+                self.router_models = value
+                self.model_box.configure(values=value)
+                if self.model.get().strip().removeprefix("openrouter:") not in value:
+                    self.append("Wpisanego modelu nie ma na liście. Wybierz model z menu.\n")
             elif kind == "task":
                 self.task.configure(state="normal")
                 self.task.delete("1.0", "end")

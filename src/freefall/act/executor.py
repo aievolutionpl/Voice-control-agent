@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -26,10 +27,14 @@ class ExecResult:
 
 class Executor:
     def __init__(self, backend, clock: SessionClock, killswitch: KillSwitch | None = None, live: bool = False):
+        name = getattr(backend, "name", None)
+        if not live and name in ("windows", "quartz"):
+            raise ValueError("native input backends require live=True")
         self.backend = backend
         self.clock = clock
         self.killswitch = killswitch or KillSwitch()
         self.live = live
+        self.windows = name == "windows" or (not live and sys.platform == "win32")
         self.held = HeldState()
 
     async def execute(self, cmd: Command, frame: Frame | None) -> ExecResult:
@@ -39,9 +44,11 @@ class Executor:
             return res
         try:
             mapping = Mapping.for_frame(frame) if frame is not None else None
-            res.events = plan_events(cmd, mapping, deepcopy(self.held))
+            res.events = plan_events(cmd, mapping, deepcopy(self.held), windows=self.windows)
         except Exception as exc:
             res.error = str(exc)
+            if self.live:
+                self.release_all()
             return res
         try:
             await self._post_events(res)
@@ -56,6 +63,8 @@ class Executor:
 
     async def _post_events(self, res: ExecResult) -> None:
         prev: OSEvent | None = None
+        typing = self.live and self.windows and res.command.verb == "type"
+        target = None
         for ev in res.events:
             if self.killswitch.stopped:
                 res.error = "stopped by kill switch"
@@ -63,27 +72,42 @@ class Executor:
             if ev.kind == "sleep":
                 await asyncio.sleep(ev.ms / 1000.0)
                 continue
-            if self.live and prev is not None and prev.kind == "mouse_move" and ev.kind == "mouse_down":
-                await asyncio.sleep(0.015)  # let the target see hover before the press
+            if self.live and prev is not None:
+                if prev.kind == "mouse_move" and ev.kind in {"mouse_down", "scroll"}:
+                    await asyncio.sleep(0.015)  # let the target see hover
+                if typing and prev.kind == "key_up":
+                    await asyncio.sleep(0.015)  # Return or Tab may switch windows
+            if typing and ev.kind != "key_up":
+                window = self.backend.text_target()
+                if target is not None and window != target:
+                    res.error = "foreground window changed while typing"
+                    self.killswitch.trigger(res.error)
+                    break
+                target = window
             if self.killswitch.stopped:
                 res.error = "stopped by kill switch"
                 break
-            self.backend.post(ev)
-            if ev.kind == "key_down" and ev.key not in self.held.keys:
-                self.held.keys.append(ev.key)
-            elif ev.kind == "key_up" and ev.key in self.held.keys:
-                self.held.keys.remove(ev.key)
-            elif ev.kind == "mouse_down":
-                self.held.button = ev.button
-            elif ev.kind == "mouse_up":
-                self.held.button = None
+            self._post(ev)
             prev = ev
 
+    def _post(self, ev: OSEvent) -> None:
+        self.backend.post(ev)
+        if ev.kind == "key_down" and ev.key not in self.held.keys:
+            self.held.keys.append(ev.key)
+        elif ev.kind == "key_up" and ev.key in self.held.keys:
+            self.held.keys.remove(ev.key)
+        elif ev.kind == "mouse_down":
+            self.held.button = ev.button
+        elif ev.kind == "mouse_up":
+            self.held.button = None
+
     def release_all(self) -> list[OSEvent]:
-        evs = release_all(self.held)
-        for ev in evs:
+        # A failed SendInput must stay tracked for the session cleanup retry.
+        released = []
+        for ev in release_all(deepcopy(self.held)):
             try:
-                self.backend.post(ev)
+                self._post(ev)
+                released.append(ev)
             except Exception:
-                pass
-        return evs
+                self.killswitch.trigger("failed to release held input")
+        return released

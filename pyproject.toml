@@ -3,8 +3,8 @@ requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "freefall"
-version = "0.1.0"
+name = "voice-control-agent"
+version = "0.2.0"
 description = "Open-source, model-agnostic voice-and-screen computer-use agent for Windows and macOS"
 readme = "README.md"
 license = { text = "MIT" }
@@ -75,10 +75,15 @@ voice = ["sounddevice==0.5.6"]
 dev = ["pytest==9.2.0", "iniconfig==2.3.1", "packaging==26.4", "pluggy==1.7.0", "pygments==2.21.0"]
 
 [project.scripts]
+voice-control-agent = "freefall.cli:main"
 freefall = "freefall.cli:main"
 
 [project.gui-scripts]
+voice-control-agent-desktop = "freefall.desktop:main"
 freefall-desktop = "freefall.desktop:main"
+
+[tool.setuptools.package-data]
+freefall = ["agent.ico"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

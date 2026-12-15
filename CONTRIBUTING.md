@@ -4,6 +4,8 @@ Thanks for helping. A few rules keep this project safe to run on people's machin
 
 ## Setup
 
+For Windows, follow the [PowerShell instructions](WINDOWS.md#uruchomienie-ze-źródeł-i-budowa-paczki). On macOS or Linux, use the commands below.
+
 ```bash
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python -e ".[dev]"

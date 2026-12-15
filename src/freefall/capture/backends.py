@@ -119,6 +119,7 @@ class MSSBackend:
         self._local = threading.local()
 
     def close(self) -> None:
+        self._local.scaled = None
         if hasattr(self._local, "screen"):
             self._local.screen.close()
             del self._local.screen
@@ -137,9 +138,26 @@ class MSSBackend:
             "width": int(display.width_pt),
             "height": int(display.height_pt),
         }
+        # Always read fresh pixels. On static Windows desktops we can skip the
+        # full-resolution conversion and resize if *every* byte still matches.
+        # Keep just one result per worker and drop it on errors and shutdown.
+        previous = getattr(self._local, "scaled", None)
+        self._local.scaled = None
         shot = self._local.screen.grab(region)
-        img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
-        return downscale(img, max_edge)
+        key = (region, shot.size, max_edge)
+        if previous is not None:
+            old_key, raw, scaled = previous
+            if old_key == key and raw is not shot.raw and raw == shot.raw:
+                self._local.scaled = previous
+                return scaled.copy()
+            del previous, raw, scaled
+
+        # MSS.bgra makes an extra full-frame copy. Pillow accepts raw directly.
+        img = Image.frombytes("RGB", shot.size, shot.raw, "raw", "BGRX")
+        result = downscale(img, max_edge)
+        if sys.platform == "win32" and result is not img:
+            self._local.scaled = (key, shot.raw, result.copy())
+        return result
 
 
 def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = None):

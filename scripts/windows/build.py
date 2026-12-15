@@ -8,7 +8,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 PYTHON = "cpython-3.12.16-windows-x86_64-none"
-NAME = "Freefall-Windows-x64"
+NAME = "Voice-control-agent-Windows-x64"
 
 
 def run(*args):
@@ -19,7 +19,8 @@ def build(work):
     folder = work / NAME
     folder.mkdir()
     run(sys.executable, "-m", "ziglang", "cc", "-target", "x86_64-windows-gnu", "-Os",
-        "-s", "-Wl,--subsystem,windows", "scripts/windows/launcher.c", "-o", folder / "Freefall.exe", "-luser32")
+        "-s", "-Wl,--subsystem,windows", "scripts/windows/launcher.c", "scripts/windows/launcher.rc",
+        "-o", folder / "Voice-control-agent.exe", "-luser32")
     run("uv", "python", "install", "--no-bin", "--no-registry", "--install-dir", work / "py", PYTHON)
     runtime = folder / "runtime"
     # Preserve the Python and Tcl/Tk licenses. Omit development headers,

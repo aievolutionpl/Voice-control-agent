@@ -8,6 +8,7 @@ from __future__ import annotations
 import ctypes as C
 import math
 import time
+from ctypes import wintypes
 
 from .events import OSEvent
 from .quartz import OUR_TAG
@@ -65,6 +66,10 @@ def _user32():
     user.SendInput.restype = C.c_uint
     user.GetSystemMetrics.argtypes = [C.c_int]
     user.GetSystemMetrics.restype = C.c_int
+    user.GetCursorPos.argtypes = [C.POINTER(wintypes.POINT)]
+    user.GetCursorPos.restype = wintypes.BOOL
+    user.GetAsyncKeyState.argtypes = [C.c_int]
+    user.GetAsyncKeyState.restype = C.c_short
     user.GetForegroundWindow.argtypes = []
     user.GetForegroundWindow.restype = C.c_void_p
     user.GetWindowThreadProcessId.argtypes = [C.c_void_p, C.POINTER(C.c_uint32)]
@@ -100,6 +105,21 @@ class WindowsBackend:
         self.user = _user32()
         self.down_codes: dict[str, int] = {}
 
+    def text_target(self) -> int:
+        window = self.user.GetForegroundWindow()
+        if not window:
+            raise OSError("no foreground window for text input")
+        return window
+
+    def _check_pointer(self, e: OSEvent) -> None:
+        # SendInput can succeed while ClipCursor or a display change prevents
+        # the pointer reaching the intended location. Never click elsewhere.
+        if e.x is None and e.y is None:
+            return  # explicit hold at the cursor
+        point = wintypes.POINT()
+        if not self.user.GetCursorPos(C.byref(point)) or (point.x, point.y) != (math.floor(e.x), math.floor(e.y)):
+            raise OSError("pointer did not reach the requested screen position")
+
     def _send(self, *inputs: _Input) -> None:
         if not inputs:
             return
@@ -130,6 +150,12 @@ class WindowsBackend:
         return code
 
     def post(self, e: OSEvent) -> None:
+        # SendInput inherits existing modifiers. A key held before the hook
+        # started (or during confirmation) could turn plain input into a
+        # different shortcut. Never release a key we didn't press.
+        if not self.down_codes and e.kind in {"key_down", "unicode", "mouse_down", "scroll"}:
+            if any(self.user.GetAsyncKeyState(vk) & 0x8000 for vk in (0x10, 0x11, 0x12, 0x5B, 0x5C)):
+                raise OSError("release Shift, Ctrl, Alt and Windows keys before starting input")
         if e.kind in {"mouse_move", "mouse_drag"}:
             metric = self.user.GetSystemMetrics
             # SM_X/YVIRTUALSCREEN and SM_CX/CYVIRTUALSCREEN include all monitors.
@@ -139,6 +165,8 @@ class WindowsBackend:
         elif e.kind in {"mouse_down", "mouse_up"}:
             # plan_events moves before a click. Release at the current pointer
             # even if the display configuration changed during a drag.
+            if e.kind == "mouse_down":
+                self._check_pointer(e)
             down, up = _BUTTONS[e.button]
             self._send(_mouse(down if e.kind == "mouse_down" else up))
         elif e.kind == "scroll":
@@ -146,6 +174,7 @@ class WindowsBackend:
             # carries a signed 16-bit value, so reject distances that wrap.
             if max(abs(e.dx), abs(e.dy)) * _WHEEL_DELTA > 32767:
                 raise ValueError("scroll distance exceeds Windows wheel range")
+            self._check_pointer(e)
             self._send(*(_mouse(flag, data=lines * _WHEEL_DELTA)
                          for flag, lines in ((_WHEEL, e.dy), (_HWHEEL, -e.dx)) if lines))
         elif e.kind in {"key_down", "key_up"}:

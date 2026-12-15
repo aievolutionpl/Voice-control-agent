@@ -13,7 +13,7 @@ from mcp.types import ImageContent, TextContent
 from starlette.responses import Response
 from pydantic import BaseModel, Field
 
-from ..config import load_config
+from ..config import load_config, split_spec
 from ..server import Session, socket_path
 
 Mode = Literal["dry-run", "background", "drive"]
@@ -81,7 +81,17 @@ class Bridge:
                 await self.close()
                 return response["value"]
         if not self.local:
-            self.local = Session(load_config())
+            cfg = load_config()
+            # A standalone bridge doesn't go through the CLI's serve-time
+            # fallback. OpenRouter-only users should never need an OpenAI key.
+            if split_spec(cfg.decider)[0] in {"openai", "openai-decisions", "decisions"} and not cfg.api_key("openai"):
+                cfg.decider = "local"
+            self.local = Session(cfg)
+        if op == "run_task":
+            cfg = self.local.cfg
+            vendor, _ = split_spec(args.get("provider") or cfg.provider)
+            if vendor == "openrouter" and not (cfg.api_key(vendor) or "").strip():
+                raise ValueError("Set OPENROUTER_API_KEY in the MCP server environment or choose another provider.")
         return await self.local.call(op, **args)
 
 
@@ -99,7 +109,7 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     Settings.model_rebuild()
     server = LocalHTTP if http else FastMCP
     m = server(
-        "freefall",
+        "voice-control-agent",
         host=host,
         port=port,
         stateless_http=http,

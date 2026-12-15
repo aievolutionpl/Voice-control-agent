@@ -91,6 +91,7 @@ def test_openrouter_and_compatible(mock, monkeypatch):
     assert "".join(collect(p)) == "wait 5\n"
     body = json.loads(seen[0].content)
     assert seen[0].url.host == "openrouter.ai" and seen[0].headers["authorization"] == "Bearer o"
+    assert seen[0].headers["X-Title"] == "Voice-control-agent"
     assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
     assert body["reasoning"] == {"enabled": False}
     local = get_provider("ollama:llava", cfg)
@@ -101,7 +102,7 @@ def test_openrouter_and_compatible(mock, monkeypatch):
 
 def test_http_error_is_sanitized(mock, monkeypatch):
     mock(lambda r: httpx.Response(404, json={"error": {"message": "model gone", "code": 404}, "user_id": "user_secret"}))
-    p = get_provider("openrouter:x/y", cfg_with(monkeypatch, OPENROUTER_API_KEY="o"))
+    p = get_provider("openrouter:x/y", cfg_with(monkeypatch, OPENROUTER_API_KEY="test-token"))
     with pytest.raises(ProviderError) as e:
         collect(p)
     assert "model gone" in str(e.value) and "user_secret" not in str(e.value)
@@ -151,3 +152,88 @@ def test_gemini_thinking_defaults_and_400_retry(mock, monkeypatch):
     p = get_provider("gemini:gemini-3.5-flash-lite", cfg_with(monkeypatch, GEMINI_API_KEY="g"))
     assert collect(p) == ["wait 1\n"]
     assert len(seen) == 2 and p.thinking is None
+
+
+def test_openrouter_preflight_without_model_or_images(mock):
+    from freefall.providers.openrouter import check_key, list_models
+
+    vision = {"id": "test/vision:free", "architecture": {
+        "input_modalities": ["text", "image"], "output_modalities": ["text"]}}
+    rows = [vision, {"id": "test/text", "architecture": {
+        "input_modalities": ["text"], "output_modalities": ["text"]}},
+        {"id": "test/painter", "architecture": {
+            "input_modalities": ["text", "image"], "output_modalities": ["image"]}},
+        {"id": "test/unknown"}, {"no_id": "invalid"}, None]
+
+    def respond(request):
+        data = {"label": "unneeded private label"} if request.url.path.endswith("/key") else rows
+        return httpx.Response(200, json={"data": data})
+
+    seen = mock(respond)
+    base = "https://router.example/api/v1/"
+    assert asyncio.run(check_key("  test-token\n", base)) is None
+    assert asyncio.run(list_models(base, vision_only=True)) == [vision]
+    assert [r.url.path for r in seen] == ["/api/v1/key", "/api/v1/models"]
+    assert seen[0].headers["authorization"] == "Bearer test-token"
+    assert "authorization" not in seen[1].headers
+    assert all(r.method == "GET" and not r.content and r.url.host == "router.example" for r in seen)
+
+
+def test_openrouter_rejects_bad_credentials_without_leaking_keys(mock):
+    from freefall.providers.openrouter import check_key
+
+    seen = mock(lambda _: httpx.Response(401, json={"error": {"message": "test-token expired"}}))
+    for value in (None, " ", "test-token\nother", "Bearer test-token"):
+        with pytest.raises(ProviderError) as err:
+            asyncio.run(check_key(value))
+        assert "test-token" not in str(err.value)
+    assert not seen
+    with pytest.raises(ProviderError, match="401") as err:
+        asyncio.run(check_key("test-token"))
+    assert "test-token" not in str(err.value)
+
+
+@pytest.mark.parametrize("body,expected", [
+    (': OPENROUTER PROCESSING\n\ndata: [DONE]\n', "no text"),
+    ('data: {"choices":[{"delta":{"reasoning":"wait 100"}}]}\n\ndata: [DONE]\n', "no text"),
+    ('data: {"choices":[{"delta":{"content":"click 2 3"}}]}\n', "Incomplete"),
+    ('data: {corrupt}\n\ndata: [DONE]\n', "Malformed"),
+    ('data: {"choices":[{"finish_reason":"error","error":{"message":"failed"}}]}\n', "failed"),
+    ('data: {"choices":[{"finish_reason":"content_filter"}]}\n', "content_filter"),
+    ('data: {"choices":[{"finish_reason":"length"}]}\n', "length"),
+])
+def test_openrouter_bad_stream_does_not_finish_normally(mock, monkeypatch, body, expected):
+    seen = mock(lambda _: httpx.Response(200, text=body))
+    p = get_provider("openrouter:test/model", cfg_with(monkeypatch, OPENROUTER_API_KEY="test-token"))
+    with pytest.raises(ProviderError, match=expected):
+        collect(p)
+    assert len(seen) == 1  # never replay a stream that may have already dispatched actions
+
+
+@pytest.mark.parametrize("status", [200, 403])
+def test_openrouter_redacts_echoed_credentials(mock, monkeypatch, status):
+    payload = {"error": {"message": "Rejected test-token", "metadata": {"raw": "sensitive"}}}
+    mock(lambda _: sse([payload]) if status == 200 else httpx.Response(status, json=payload))
+    p = get_provider("openrouter:test/model", cfg_with(monkeypatch, OPENROUTER_API_KEY="test-token"))
+    with pytest.raises(ProviderError, match="Rejected") as err:
+        collect(p)
+    assert "test-token" not in str(err.value) and "sensitive" not in str(err.value)
+
+
+def test_compatible_nonstreaming_agent_and_scoped_key(mock, monkeypatch):
+    cfg = cfg_with(monkeypatch, OPENAI_COMPATIBLE_API_KEY="agent-token",
+                   FREEFALL_OPENAI_COMPATIBLE_BASE_URL="https://agent.example/v1/")
+    seen = mock(lambda _: httpx.Response(200, json={
+        "choices": [{"index": 0, "finish_reason": "stop", "message": {"content": "wait 10\n"}}],
+        "usage": {"prompt_tokens": 12, "completion_tokens": 4},
+    }))
+    agent = get_provider("openai-compatible:vision-agent", cfg)
+    assert collect(agent) == ["wait 10\n"]
+    assert agent.timing.input_tokens == 12 and agent.timing.output_tokens == 4
+    assert str(seen[0].url) == "https://agent.example/v1/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer agent-token"
+    for vendor in ("ollama", "lmstudio", "vllm"):
+        assert "authorization" not in get_provider(f"{vendor}:vision", cfg).headers()
+    cfg.set_key_env("ollama", "MY_OLLAMA_KEY")
+    monkeypatch.setenv("MY_OLLAMA_KEY", "local-token")
+    assert get_provider("ollama:vision", cfg).headers()["authorization"] == "Bearer local-token"

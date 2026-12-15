@@ -202,3 +202,33 @@ def test_done_with_low_step_done_keeps_going_in_live_mode():
     assert len(provider.calls) == 2
     assert "not done yet" in provider.calls[1]["messages"][1].content
     assert result.status == "unverified" and "no turns left" in result.error
+
+
+def test_settle_counts_time_already_spent_streaming(monkeypatch):
+    brain, *_ = make([""], dry_run=False, app_response_timeout_s=1.5)
+    brain._last_dispatch_t = 3.0
+    waits = []
+
+    async def wait(timestamp, timeout):
+        waits.append((timestamp, timeout))
+
+    monkeypatch.setattr(brain.ring, "wait_change_after", wait)
+    monkeypatch.setattr(brain.clock, "now", lambda: 4.25)
+    asyncio.run(brain._settle())
+    assert waits == [(3.0, 0.25)]
+    monkeypatch.setattr(brain.clock, "now", lambda: 4.75)
+    asyncio.run(brain._settle())
+    assert len(waits) == 1
+
+
+def test_interrupt_during_risk_check_prevents_posting():
+    brain, _, backend, _ = make(["click 10 10\n"])
+    assess = brain.gate.assess
+
+    async def interrupted(*args):
+        brain.interrupt()
+        return await assess(*args)
+
+    brain.gate.assess = interrupted
+    asyncio.run(brain.run("open"))
+    assert backend.posted == []

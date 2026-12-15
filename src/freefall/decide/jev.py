@@ -7,6 +7,9 @@ from uuid import uuid4
 
 import httpx
 
+from ..providers._http import client
+from .base import Answer
+from .local import risk_level
 from .structured import answers, levels, validate
 
 
@@ -23,8 +26,18 @@ class JevDecider:
         if not questions:
             return []
         validate(questions)
-        key = self.api_key or os.environ["TYPESAFE_API_KEY"]
         start = perf_counter()
+        # A clearly high-risk action already needs confirmation. No round
+        # trip, screen upload or remote downgrade for this gate check.
+        if len(questions) == 1 and questions[0].name == "risk" and questions[0].kind == "score":
+            count = questions[0].levels or 5
+            score = risk_level(text, count)
+            if score == count - 1:
+                return [Answer("risk", "score", score=score, backend="local",
+                               latency_ms=(perf_counter() - start) * 1000)]
+        key = self.api_key or os.getenv("TYPESAFE_API_KEY")
+        if not key:
+            raise ValueError("TypeSafe Jev needs TYPESAFE_API_KEY")
         items = {}
         for q in questions:
             item = {"instructions": q.instructions, "type": q.kind}
@@ -48,19 +61,22 @@ class JevDecider:
             }
             evidence["frames"] = list(assets)
             body["assets"] = assets
-        async with httpx.AsyncClient(timeout=30) as client:
-            response = await client.post(
-                f"{self.base_url}/systemone",
-                json=body,
-                headers={"Authorization": f"Bearer {key}"},
-            )
-            response.raise_for_status()
+        response = await client(self.base_url).post(
+            f"{self.base_url}/systemone",
+            json=body,
+            headers={"Authorization": f"Bearer {key}"},
+            timeout=httpx.Timeout(30.0, connect=10.0),
+        )
+        response.raise_for_status()
+        try:
             rows = []
             for name, row in response.json()["answers"].items():
                 if row["type"] == "noul":
                     row = {"type": "predicate", "probability": row["noul"]}
                 rows.append(dict(row, name=name))
             return answers(questions, rows, self.name, start)
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise ValueError("Invalid TypeSafe decision response") from exc
 
 
 def create(model, config):

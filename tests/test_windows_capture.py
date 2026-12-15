@@ -1,4 +1,5 @@
 """Synthetic Win32 and MSS. Never read a real desktop, even on Windows CI."""
+import asyncio
 import ctypes
 import threading
 from ctypes import wintypes
@@ -9,10 +10,11 @@ import mss
 import pytest
 
 from freefall.act.mapping import Mapping
-from freefall.capture import backends, displays, windows
+from freefall.capture import FrameRing, backends, capturer, displays, windows
 from freefall.capture.backends import CaptureError, make_backend
 from freefall.capture.capturer import Capturer
 from freefall.clock import SessionClock
+from freefall.types import Frame
 
 
 @pytest.fixture
@@ -99,7 +101,7 @@ def test_capture_worker_uses_and_releases_its_own_dpi_aware_context(desktop):
 
     desktop.SetThreadDpiAwarenessContext.side_effect = record
     screen = Mock()
-    screen.grab.return_value = SimpleNamespace(size=(8, 4), bgra=bytes([0, 0, 255, 0]) * 32)
+    screen.grab.return_value = mss.ScreenShot.from_size(bytearray([0, 0, 255, 0]) * 32, 8, 4)
     screen.close.side_effect = record
     mss.MSS.side_effect = lambda: record() and screen
     backend = make_backend()
@@ -120,3 +122,95 @@ def test_capture_worker_uses_and_releases_its_own_dpi_aware_context(desktop):
     mapping = Mapping.for_frame(frame)
     assert mapping.to_global(0, 0) == (-7, -1)
     assert mapping.to_global(3, 1) == (-1, 1)
+
+
+def test_resize_cache_requires_identical_fresh_pixels_and_size(desktop, monkeypatch):
+    display = displays.pick_display()
+    resize = Mock(wraps=backends.downscale)
+    monkeypatch.setattr(backends, "downscale", resize)
+    screen = mss.MSS.return_value
+    pixels = bytearray([0, 0, 255, 0]) * 32
+    screen.grab.side_effect = lambda region: mss.ScreenShot(pixels.copy(), region)
+    backend = make_backend()
+    first = backend.grab(display, 4)
+    first.putpixel((0, 0), (0, 0, 0))
+    assert backend.grab(display, 4).getpixel((0, 0)) == (255, 0, 0)
+    assert resize.call_count == 1 and screen.grab.call_count == 2
+    pixels[-2] = 0  # one changed byte in the last pixel
+    assert backend.grab(display, 4).getpixel((3, 1))[0] < 255
+    assert backend.grab(display, 2).size == (2, 1)
+    assert resize.call_count == 3
+    screen.grab.side_effect = RuntimeError("no desktop")
+    with pytest.raises(RuntimeError, match="no desktop"):
+        backend.grab(display, 2)
+    assert backend._local.scaled is None
+    backend.close()
+
+
+def test_repeated_screen_still_updates_verification_and_heartbeat(desktop):
+    display = displays.pick_display()
+    screen = mss.MSS.return_value
+    screen.grab.side_effect = lambda region: mss.ScreenShot(bytearray(8 * 4 * 4), region)
+    clock = Mock()
+    clock.now.side_effect = [0, 0.5, 2]
+    capture = Capturer(make_backend(), display, clock, max_edge=4)
+    first = capture.capture_once()
+    assert first.changed and capture.capture_once() is None
+    assert first.meta["verified_t"] == 0.5
+    heartbeat = capture.capture_once()
+    assert not heartbeat.changed and heartbeat.jpeg == first.jpeg
+    assert screen.grab.call_count == 3
+    capture.backend.close()
+    assert capture.backend._local.scaled is None
+
+
+def test_ring_notifies_all_matching_readers_and_removes_cancelled_waits():
+    async def run():
+        ring = FrameRing()
+        readers = [asyncio.create_task(ring.wait_change_after(1, 1)) for _ in range(3)]
+        await asyncio.sleep(0)
+        assert ring.capture_requested.is_set()
+        readers.pop().cancel()
+        ring.push(Frame(b"x", 1, 1, 2, changed=False))
+        await asyncio.sleep(0)
+        assert not any(task.done() for task in readers)
+        worker = threading.Thread(target=ring.push, args=(Frame(b"y", 1, 1, 3),))
+        worker.start()
+        worker.join()
+        assert all(frame.t == 3 for frame in await asyncio.gather(*readers))
+        ring.capture_requested.clear()
+        assert await ring.wait_change_after(1, 1)
+        assert not ring.capture_requested.is_set()  # a matching frame is already present
+        assert await ring.wait_change_after(3, 0.01) is None
+        assert not ring._waiters
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("boost, fps, expected", [
+    (False, 4, [0, 0.25]),
+    (True, 4, [0, 1 / 12, 0.25, 0.25 + 1 / 12]),
+    (True, 8, [0, 0.125, 0.25, 0.375]),
+])
+def test_boost_is_bounded_and_preserves_periodic_samples(monkeypatch, boost, fps, expected):
+    # Simulate continuous demand on a virtual clock for half a second.
+    now = 0
+    times = []
+    capture = Capturer(None, None, SessionClock(), fps=fps, boost_after_action=boost)
+
+    def wait(seconds):
+        nonlocal now
+        now += max(0, seconds)
+        return now >= 0.5
+
+    def grab():
+        times.append(now)
+        capture.ring.capture_requested.set()
+        capture.ring.capture_requested.set()
+
+    monkeypatch.setattr(capturer, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(capture, "capture_once", grab)
+    monkeypatch.setattr(capture._stop, "is_set", lambda: now >= 0.5)
+    monkeypatch.setattr(capture._stop, "wait", wait)
+    capture._capture_loop()
+    assert times == pytest.approx(expected)

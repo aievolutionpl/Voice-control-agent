@@ -69,7 +69,7 @@ SCROLL_PX_PER_LINE = 40
 TYPE_CHUNK = 20  # CGEventKeyboardSetUnicodeString handles up to 20 UTF-16 units
 
 
-def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[OSEvent]:
+def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState, *, windows: bool = False) -> list[OSEvent]:
     """Translate one command. Mutates `held` for hold/release."""
     a = cmd.args
     f = held.flags
@@ -123,8 +123,24 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
     if v == "type":
         text = a["text"]
         evs = []
-        for i in range(0, len(text), TYPE_CHUNK):
-            evs.append(OSEvent("unicode", text=text[i : i + TYPE_CHUNK], flags=f))
+        if windows:
+            # VK_PACKET delivers characters, not the Return or Tab key presses
+            # many controls require. The Windows gate confirms these explicitly.
+            text = text.replace("\r\n", "\n").replace("\r", "\n")
+        start = 0
+        for i, char in enumerate(text):
+            if windows and char in "\n\t":
+                if i > start:
+                    evs.append(OSEvent("unicode", text=text[start:i], flags=f))
+                key = "return" if char == "\n" else "tab"
+                for kind in ("key_down", "key_up"):
+                    evs.append(OSEvent(kind, keycode=KEY_CODES[key], key=key, flags=f))
+                start = i + 1
+            elif i + 1 - start == TYPE_CHUNK:
+                evs.append(OSEvent("unicode", text=text[start:i + 1], flags=f))
+                start = i + 1
+        if start < len(text):
+            evs.append(OSEvent("unicode", text=text[start:], flags=f))
         return evs
 
     if v == "press":

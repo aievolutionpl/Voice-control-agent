@@ -258,7 +258,12 @@ class Brain:
         if assessment is None:
             context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context))
-        verdict: Verdict = await self.gate.finalize(cmd, await assessment)
+        assessed = await assessment
+        # The user or a stale-frame check can interrupt while risk is pending.
+        if self.killswitch.stopped or self.interrupted.is_set():
+            self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
+            return
+        verdict: Verdict = await self.gate.finalize(cmd, assessed)
         timing.extra["verdict"] = verdict.action
         if verdict.risk is not None:
             timing.extra["risk"] = round(verdict.risk, 3)
@@ -269,6 +274,9 @@ class Brain:
             self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
             self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
             self._finish_timing(timing)
+            return
+        if self.killswitch.stopped or self.interrupted.is_set():
+            self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
             return
         res = await self.executor.execute(cmd, frame)
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
@@ -609,7 +617,12 @@ class Brain:
     async def _settle(self) -> None:
         """Wait (bounded) until the screen shows a reaction to our last action."""
         if not self.cfg.dry_run and self._last_dispatch_t is not None:
-            await self.ring.wait_change_after(self._last_dispatch_t, self.cfg.app_response_timeout_s)
+            # Measure from dispatch. The provider may still have been streaming
+            # for most of this interval. Spending it again delays every replan.
+            elapsed = self.clock.now() - self._last_dispatch_t
+            remaining = self.cfg.app_response_timeout_s - elapsed
+            if remaining > 0:
+                await self.ring.wait_change_after(self._last_dispatch_t, remaining)
 
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""

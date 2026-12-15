@@ -24,8 +24,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR args, int show)
             }
         }
     }
-    MessageBoxW(NULL, L"Freefall could not start. Extract the entire ZIP, then try again. "
+    MessageBoxW(NULL, L"Voice-control-agent could not start. Extract the entire ZIP, then try again. "
                       L"For diagnostics run runtime\\python.exe -I -m freefall.desktop in a terminal.",
-                L"Freefall", MB_OK | MB_ICONERROR);
+                L"Voice-control-agent", MB_OK | MB_ICONERROR);
     return 1;
 }

@@ -1,6 +1,9 @@
 """Integration boundaries with a synthetic display, provider and input sink."""
 import asyncio
+import ctypes
 import io
+import sys
+import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -56,17 +59,108 @@ def test_windows_text_rules_and_polish_risk():
     assert verdict.action == "confirm"
 
 
-def test_consent_does_not_override_an_emergency_stop(monkeypatch):
-    session = WindowsSession(KillSwitch())
+@pytest.mark.skipif(sys.platform != "win32", reason="requires real Windows DLL bindings")
+def test_confirmation_bindings_load_without_showing_a_dialog():
+    assert windows_session._user32().MessageBoxW
+    assert ctypes.sizeof(windows_session._GuiThreadInfo) == (72 if ctypes.sizeof(ctypes.c_void_p) == 8 else 48)
 
-    def ask(action, reason):
-        session.user_input("mouse_down")
-        assert not session.stop.stopped
+
+@pytest.fixture
+def consent(monkeypatch):
+    class User:
+        dialog = 403
+        focus = 202
+        x = 20
+        clicked = None
+
+        def GetGUIThreadInfo(self, thread, info):
+            info._obj.active = self.dialog if thread else 101
+            info._obj.focus = self.focus
+            return True
+
+        def GetForegroundWindow(self):
+            return self.dialog
+
+        def GetWindowThreadProcessId(self, window, pid):
+            return self.thread if window == self.dialog else 42
+
+        def GetCursorPos(self, point):
+            point._obj.x, point._obj.y = self.x, 20
+            return True
+
+        def GetWindowRect(self, window, rect):
+            rect._obj.right, rect._obj.bottom = 100, 100
+            return True
+
+        def MessageBoxW(self, parent, text, title, flags):
+            self.thread = threading.get_native_id()
+            self.flags = flags
+            session.user_input("mouse_down")
+            return self.clicked() if self.clicked else 6
+
+    user, session = User(), WindowsSession(KillSwitch())
+    monkeypatch.setattr(windows_session, "_user32", lambda: user)
+    return user, session
+
+
+def test_consent_checks_the_dialog_and_focused_control(consent):
+    user, session = consent
+    cmd = parse_line("press ctrl+v")
+    assert asyncio.run(session.confirm(cmd, Verdict("confirm")))
+    assert user.flags & 15 == 3 and user.flags & 0x100  # Esc cancels, No is default
+
+    def switch_field():
+        user.focus = 303
+        return 6
+
+    user.clicked = switch_field
+    assert not asyncio.run(session.confirm(cmd, Verdict("confirm")))
+    assert session.stop.stopped and not session.confirming
+
+
+def test_outside_click_interrupts_even_with_the_dialog_in_front(consent):
+    user, session = consent
+    user.x = 101
+    assert not asyncio.run(session.confirm(parse_line("press ctrl+v"), Verdict("confirm")))
+    assert session.stop.reason == "user mouse_down"
+
+
+def test_consent_does_not_override_an_emergency_stop(consent):
+    user, session = consent
+
+    def escape():
         session.stop.on_escape(0)
         session.stop.on_escape(0.3)
-        return True
+        return 6
 
-    monkeypatch.setattr(windows_session, "_ask", ask)
+    user.clicked = escape
+    assert not asyncio.run(session.confirm(parse_line("press ctrl+v"), Verdict("confirm")))
+    assert session.stop.reason == "Esc pressed twice" and not session.confirming
+
+
+def test_stop_dismisses_only_our_prompt_before_shutdown(consent):
+    user, session = consent
+    closed = threading.Event()
+    messages = []
+
+    def close(*args):
+        messages.append(args)
+        closed.set()
+
+    def wait_for_close():
+        session.stop.trigger("stop button")
+        closed.wait(timeout=2)
+        return 2
+
+    user.PostMessageW = close
+    user.clicked = wait_for_close
+    assert not asyncio.run(session.confirm(parse_line("press ctrl+v"), Verdict("confirm")))
+    assert messages == [(user.dialog, 0x0010, 0, 0)] and not session.confirming
+
+
+def test_failed_prompt_stops_further_commands(consent):
+    user, session = consent
+    user.clicked = Mock(side_effect=OSError("dialog failed"))
     assert not asyncio.run(session.confirm(parse_line("press ctrl+v"), Verdict("confirm")))
     assert session.stop.stopped and not session.confirming
 

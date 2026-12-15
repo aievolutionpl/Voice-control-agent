@@ -14,8 +14,10 @@ from .ring import FrameRing
 
 
 class Capturer:
-    """Grabs the chosen display at up to `fps`, keeps changed (or heartbeat)
-    frames, encodes them to JPEG and pushes them into a FrameRing."""
+    """Capture at `fps`, optionally sampling once between ticks after input.
+
+    Only changed and heartbeat frames are encoded and pushed into the ring.
+    """
 
     def __init__(
         self,
@@ -29,6 +31,7 @@ class Capturer:
         jpeg_quality: int = 70,
         gate: ChangeGate | None = None,
         on_frame: Callable[[Frame], None] | None = None,
+        boost_after_action: bool = False,
     ):
         self.backend = backend
         self.display = display
@@ -39,6 +42,7 @@ class Capturer:
         self.jpeg_quality = jpeg_quality
         self.gate = gate or ChangeGate()
         self.on_frame = on_frame
+        self.boost_after_action = boost_after_action
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.stats = {"grabs": 0, "kept": 0, "errors": 0, "grab_ms": 0.0, "encode_ms": 0.0}
@@ -85,17 +89,31 @@ class Capturer:
             if close:
                 close()
 
+    def _try_capture(self) -> None:
+        try:
+            self.capture_once()
+        except Exception as exc:  # keep capturing; surface the last error
+            self.stats["errors"] += 1
+            self.last_error = str(exc)
+
     def _capture_loop(self) -> None:
         period = 1.0 / max(self.fps, 0.1)
+        request = self.ring.capture_requested
+        gap = 1.0 / 12  # extra samples must fit below 12 fps
         while not self._stop.is_set():
+            request.clear()
             start = time.monotonic()
-            try:
-                self.capture_once()
-            except Exception as exc:  # keep capturing; surface the last error
-                self.stats["errors"] += 1
-                self.last_error = str(exc)
-            elapsed = time.monotonic() - start
-            self._stop.wait(max(0.0, period - elapsed))
+            self._try_capture()
+            if self._stop.is_set():
+                break
+            deadline = start + period
+            if self.boost_after_action and period >= 2 * gap and request.wait(deadline - time.monotonic()):
+                # Coalesce the action watcher and planner's requests. Give the
+                # foreground app a paint cycle, without shifting the next tick.
+                sample = max(start + gap, time.monotonic() + 0.025)
+                if sample <= deadline - gap and not self._stop.wait(sample - time.monotonic()):
+                    self._try_capture()
+            self._stop.wait(deadline - time.monotonic())
 
     def start(self) -> "Capturer":
         if self._thread is None:
@@ -105,6 +123,7 @@ class Capturer:
 
     def stop(self) -> None:
         self._stop.set()
+        self.ring.capture_requested.set()
         if self._thread:
             self._thread.join(timeout=2.0)
             self._thread = None

@@ -53,7 +53,7 @@ def _vendor_has_key(cfg: Config, spec: str) -> bool:
         return True
     if vendor in {"openai", "openai-decisions", "decisions"}:
         return cfg.api_key("openai") is not None
-    if vendor in {"jev", "typesafe"}:
+    if vendor in {"jf", "jev", "typesafe"}:
         return cfg.api_key("typesafe") is not None
     if vendor == "structured":
         return _vendor_has_key(cfg, rest)
@@ -209,8 +209,8 @@ def doctor_notes(cfg: Config) -> list[str]:
     """Things that work but could be better. Not problems."""
     notes = []
     if not _vendor_has_key(cfg, cfg.decider):
-        notes.append(f"The safety checker {cfg.decider} has no key, so Freefall uses the offline 'local' checker. "
-                     "That works; set OPENAI_API_KEY for a smarter one.")
+        notes.append(f"The safety checker {cfg.decider} has no key, so Voice-control-agent uses the offline 'local' checker. "
+                     "Set the key for the selected checker or choose --decider local.")
     return notes
 
 
@@ -249,8 +249,22 @@ def _port_open(host: str, port: int) -> bool:
 
 def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
-    print(f"freefall {__version__} doctor\n")
-    print("Permissions (granted to the app that runs this terminal):")
+    print(f"Voice-control-agent {__version__} doctor\n")
+    if args.openrouter:
+        from .connections import openrouter_diagnostics
+
+        try:
+            checked, models = asyncio.run(openrouter_diagnostics(cfg))
+        except Exception as exc:
+            print(f"OpenRouter: {exc}")
+            return 1
+        print("OpenRouter key: " + ("valid" if checked else "not set (public catalog only)"))
+        print(f"{len(models)} vision models available for interactive use")
+        vendor, current = split_spec(cfg.provider)
+        if vendor == "openrouter":
+            print(f"Configured model {current}: " + ("listed" if current in models else "not listed"))
+        return 0
+    print("Desktop capabilities and permissions:")
     perms = _perm_checks()
     for name, status, why in perms:
         print(f"  {name:<17} {status:<14} {why}")
@@ -333,7 +347,7 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
         return 2
     tele = Telemetry(cfg.runs_dir, clock)
     cleanup.callback(tele.close)
-    out(f"freefall {__version__} | mode={'LIVE' if live else 'dry-run (nothing is injected)'} | session {tele.session_id}")
+    out(f"Voice-control-agent {__version__} | mode={'LIVE' if live else 'dry-run (nothing is injected)'} | session {tele.session_id}")
 
     provider = get_provider(cfg.provider, cfg)
     if windows and hasattr(provider, "windows"):
@@ -357,9 +371,11 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
     capturer = Capturer(
         backend, display, clock, ring, fps=cfg.fps, max_edge=cfg.max_edge, jpeg_quality=cfg.jpeg_quality,
         gate=ChangeGate(cfg.change_threshold, cfg.heartbeat_s),
+        boost_after_action=windows and live and output is not None and args.fps is None,
     )
+    cadence = "baseline" if capturer.boost_after_action else "max"
     out(f"capture: {backend.name} display {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} pt "
-        f"@{display.scale:g}x, <= {cfg.max_edge} px, {cfg.fps:g} fps max, change-gated")
+        f"@{display.scale:g}x, <= {cfg.max_edge} px, {cfg.fps:g} fps {cadence}, change-gated")
     killswitch = stop or KillSwitch()
     win = None
     if windows:
@@ -611,8 +627,8 @@ def cmd_bench(args) -> int:
 
 # ------------------------------------------------------------------------ main
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="freefall", description="Voice-and-screen computer-use agent for Windows and macOS")
-    p.add_argument("--version", action="version", version=f"freefall {__version__}")
+    p = argparse.ArgumentParser(prog="voice-control-agent", description="Voice-and-screen computer-use agent for Windows and macOS")
+    p.add_argument("--version", action="version", version=f"Voice-control-agent {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def common(sp):
@@ -626,7 +642,7 @@ def build_parser() -> argparse.ArgumentParser:
     r = sub.add_parser("run", help="run the agent loop")
     common(r)
     r.add_argument("--provider", help="vendor:model, e.g. openrouter:google/gemini-3.1-flash-lite")
-    r.add_argument("--decider", help="local | openai:gpt-6-luna | structured:<provider> | jev")
+    r.add_argument("--decider", help="local | openai:gpt-6-luna | structured:<provider> | jf (TypeSafe Jev)")
     r.add_argument("--text", help="task text")
     r.add_argument("--voice", action="store_true", help="listen on the microphone")
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
@@ -644,6 +660,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     d = sub.add_parser("doctor", help="check permissions, keys and providers")
     common(d)
+    d.add_argument("--openrouter", action="store_true",
+                   help="only check the OpenRouter catalog and configured key, no prompts or screenshots")
     d.add_argument("--ping", action="store_true", help="send a tiny request to each provider with a key")
     d.add_argument("--ping-spec", action="append", help="provider spec to ping (repeatable)")
     d.set_defaults(func=cmd_doctor)
