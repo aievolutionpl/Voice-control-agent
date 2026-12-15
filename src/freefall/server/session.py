@@ -399,8 +399,16 @@ class Session:
         return self.describe(t)
 
     async def fresh(self):
-        if self.fresh_after is not None:
-            if not await self.ring.wait_for(lambda f: f.t > self.fresh_after, 5):
+        barrier = self.fresh_after
+        if barrier is not None:
+            # Network frames are strictly ordered even when two receives fall
+            # in one Windows clock tick. Local grabs can already be in flight
+            # at stop time, so also check when their capture started.
+            seq, stopped_at = barrier
+            frame = await self.ring.wait_for(
+                lambda f: f.seq > seq and (not self.local or f.t > stopped_at), 5
+            )
+            if frame is None or self.fresh_after is not barrier:
                 raise ValueError("waiting for a fresh frame")
             self.fresh_after = None
 
@@ -509,7 +517,7 @@ class Session:
         self.audio.clear()
         if self.live is not None:
             self.live.cancel_tools()
-        self.fresh_after = self.clock.now()
+        self.fresh_after = (self.ring.seq if self.ring.newest() else -1, self.clock.now())
         for job in (self.transcription, self.job):
             if job and not job.done() and job != asyncio.current_task():
                 job.cancel()

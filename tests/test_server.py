@@ -428,3 +428,22 @@ def test_inspect_overlay_and_say():
             assert len(await result) == 2
 
     asyncio.run(run())
+
+
+def test_remote_frame_after_stop_can_share_the_same_clock_tick(monkeypatch):
+    async def run():
+        session = Session(Config(), ws=object())
+        monkeypatch.setattr(session.clock, "now", lambda: 1.0)
+        try:
+            session.media(frame(17))
+            await session.stop(notify=False)
+            waiting = asyncio.create_task(session.fresh())
+            await asyncio.sleep(0)
+            assert not waiting.done()
+            session.media(frame(18))
+            await asyncio.wait_for(waiting, timeout=1)
+            assert session.ring.newest().seq == 18
+        finally:
+            await session.close()
+
+    asyncio.run(run())
