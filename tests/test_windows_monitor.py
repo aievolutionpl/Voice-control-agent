@@ -112,3 +112,34 @@ def test_callback_error_stops_agent_and_passes_through_user_input(api):
         assert monitor.killswitch.stopped
     finally:
         monitor.stop()
+
+
+def test_only_one_stationary_synthetic_echo_after_own_release_is_ignored(api):
+    seen = []
+    monitor = interrupt.UserInputMonitor(KillSwitch(), seen.append).start()
+    try:
+        mouse = api.hooks[win.WH_MOUSE_LL]
+
+        def send(msg, t, x=42, flags=win.LLMHF_INJECTED, tag=0):
+            event = win._Mouse(x=x, y=50, flags=flags, time=t, dwExtraInfo=tag)
+            assert mouse(0, msg, ctypes.addressof(event)) == 42
+
+        send(0x0202, 100, tag=win.OUR_TAG)
+        send(0x0200, 105)
+        assert not seen
+        send(0x0200, 106)
+        assert seen == ["mouse_move"]
+        for kwargs in ({"x": 43}, {"flags": 0}, {"tag": 123}, {"t": 151}):
+            seen.clear()
+            send(0x0202, 100, tag=win.OUR_TAG)
+            send(0x0200, **{"t": 105, **kwargs})
+            assert seen == ["mouse_move"]
+        seen.clear()
+        send(0x0202, 200)  # foreign release
+        send(0x0200, 201)
+        send(0x0202, 202, tag=win.OUR_TAG)
+        send(0x0201, 203)
+        send(0x0200, 204)
+        assert seen == ["mouse_move", "mouse_down", "mouse_move"]
+    finally:
+        monitor.stop()

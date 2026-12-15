@@ -12,6 +12,7 @@ WH_KEYBOARD_LL, WH_MOUSE_LL = 13, 14
 LLKHF_INJECTED, LLMHF_INJECTED = 0x10, 0x01
 VK_ESCAPE = 0x1B
 KEY_DOWN = {0x0100, 0x0104}  # WM_KEYDOWN, WM_SYSKEYDOWN
+MOUSE_UP = {0x0202, 0x0205, 0x0208}  # left, right, middle
 MOUSE_KINDS = {
     0x0200: "mouse_move",
     0x0201: "mouse_down",  # left
@@ -65,8 +66,11 @@ def run(monitor: UserInputMonitor) -> None:
     user, module, proc = _api()
 
     def hook(keyboard: bool):
+        release = None
+
         @proc
         def listen(code, msg, ptr):
+            nonlocal release
             try:
                 if code == 0:  # HC_ACTION
                     if keyboard and msg in KEY_DOWN:
@@ -74,10 +78,25 @@ def run(monitor: UserInputMonitor) -> None:
                         own = bool(event.flags & LLKHF_INJECTED) and event.dwExtraInfo == OUR_TAG
                         key = ESC_KEYCODE if event.vkCode == VK_ESCAPE else None
                         monitor.handle("key_down", key, own)
-                    elif not keyboard and msg in MOUSE_KINDS:
+                    elif not keyboard and (msg in MOUSE_KINDS or msg in MOUSE_UP):
                         event = _Mouse.from_address(ptr)
                         own = bool(event.flags & LLMHF_INJECTED) and event.dwExtraInfo == OUR_TAG
-                        monitor.handle(MOUSE_KINDS[msg], None, own)
+                        previous, release = release, None
+                        if msg in MOUSE_UP:
+                            if own:
+                                release = (event.x, event.y, event.time)
+                        else:
+                            # Releasing mouse capture can synthesize one stationary
+                            # WM_MOUSEMOVE (observed under Wine). Never discard a
+                            # hardware event or even one pixel of actual motion.
+                            echo = (
+                                msg == 0x0200 and previous is not None
+                                and event.flags == LLMHF_INJECTED and event.dwExtraInfo == 0
+                                and (event.x, event.y) == previous[:2]
+                                and 0 <= event.time - previous[2] <= 50
+                            )
+                            if not echo:
+                                monitor.handle(MOUSE_KINDS[msg], None, own)
             except Exception:
                 # ctypes callbacks cannot propagate exceptions to the pump.
                 monitor.error = "Windows input callback failed"
