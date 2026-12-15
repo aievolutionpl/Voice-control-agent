@@ -10,14 +10,28 @@
 
 Ask for a closer look at a Photoshop layer, step through a cut in CapCut, or compare two plans in your browser. Choose the window, review the request, then give the agent permission to act. You can keep talking, interrupt the task or just preview the plan.
 
-[**Get the Windows build**](https://github.com/aievolutionpl/Voice-control-agent/actions/workflows/windows.yml?query=branch%3Amain) · [Install on macOS](#macos-setup) · [Which API keys do I need?](#which-api-keys-do-i-need) · [Connect an agent](#connect-an-agent-over-mcp) · [Security](SECURITY.md)
+[**Get the Windows build**](https://github.com/aievolutionpl/Voice-control-agent/actions/workflows/windows.yml?query=branch%3Amain) · [How it works](#how-it-works) · [Install on macOS](#macos-setup) · [Which API keys do I need?](#which-api-keys-do-i-need) · [Connect an agent](#connect-an-agent-over-mcp) · [Security](SECURITY.md)
+
+## How it works
+
+On Windows, **Talk** handles the conversation. Click **Work…** to copy the latest request into an editable draft. Pick a window and check the wording. You can keep talking without changing that draft.
 
 <p align="center">
-  <img src="assets/windows-live.png" width="48%" alt="Talk shows a live caption, microphone controls and a proposed CapCut task">
-  <img src="assets/windows-work.png" width="47%" alt="Work during a call opens an editable task with a window selector, Workflows menu, Astra model and separate Preview and Run once buttons">
+  <a href="assets/how-it-works.png"><img src="assets/how-it-works.png" width="780" alt="Windows workflow from Talk to Work. An exact shortcut uses local keys. A screen task uses monitor images. Preview simulates input, Run once requires confirmation, and pressing Esc twice stops the task."></a>
 </p>
 
-*The Windows app during a simulated voice session. The Work panel freezes a copy of your request so you can edit it while the conversation continues.*
+The app checks the complete request against its [supported shortcuts](#workflows-and-shortcuts) before asking a desktop model to plan anything.
+
+| What you ask | How the app handles it |
+| --- | --- |
+| “Next frame” with CapCut selected | The app matches the phrase locally and shows the Right Arrow key. No screenshot or planner call is needed. The voice service still processes speech during a call. |
+| “Compare these plans” on a pricing page | The [desktop model](#how-the-agent-decides) reads the request and the visible page. It can propose actions such as scrolling to see more prices. The app checks each action before sending input and can use fresh screen images to plan the next step. |
+
+**Preview** can bring the selected window to the front, but it simulates clicks and typing. For a screen task, even a preview sends images of the **whole monitor** to your chosen model. Selecting a window limits where the agent can click or type. Close sensitive windows first.
+
+**Run once** asks for confirmation before allowing real input. Check the result in the app, especially after a shortcut. Sending a key successfully doesn't tell you whether CapCut advanced a frame. Press **Esc twice within one second** to interrupt desktop work.
+
+[Try a task during a call](#try-a-task-during-a-call) · [See how voice control works on macOS](#macos-setup)
 
 ## Start on Windows
 
@@ -52,10 +66,17 @@ You can use one provider for speech and another for desktop work. Start with **L
 
 ## Try a task during a call
 
-1. Open a blank Notepad document. In **Talk**, choose **GPT-Live** or **OpenAI Realtime** and press **Start conversation**.
+<p align="center">
+  <img src="assets/windows-live.png" width="48%" alt="Talk shows a live caption, microphone controls and a proposed CapCut task">
+  <img src="assets/windows-work.png" width="47%" alt="Work during a call opens an editable task with a window selector, Workflows menu, Astra model and separate Preview and Run once buttons">
+</p>
+
+*A simulated Windows call shows the same CapCut request in Talk and in the editable Work panel.*
+
+1. Choose your desktop model in **Models** before starting the call. Settings lock during a conversation. Open a blank Notepad document. In **Talk**, choose **GPT-Live** or **OpenAI Realtime** and press **Start conversation**.
 2. Say *“Type Hello in the blank document and leave it unsaved.”* Choose **Work…**, select the Notepad window and check the wording. You can also type a request here.
 3. Choose **Preview** to see proposed actions in **Activity**. The app sends the task and monitor images to the desktop model while simulating input. For the real edit, reopen **Work…**, verify the window and request, then choose **Run once** and confirm. The model plans again from the current screen.
-4. The panel hides so it stays out of the capture. The microphone keeps its current setting. GPT-Live and Realtime can report task status while the desktop worker runs. The feedback contains fixed status messages. The task output and screen images stay out of that feedback.
+4. The panel hides so it stays out of the capture. The microphone keeps its current setting. GPT-Live and Realtime can announce short status updates while the desktop worker runs. These updates exclude screenshots and task output. Read **Activity** for details when the panel returns.
 5. Check the document. **Move the mouse, press a key or double-tap Esc** to interrupt live work outside an approval dialog. You can also say *“stop working”* or *“przerwij”*. Recognition can lag or miss speech, especially with a muted mic. Stopping cannot undo earlier inputs.
 
 <img src="assets/windows-mini.png" width="390" alt="Mini panel with waveform, caption, Work, Mute and Stop">
