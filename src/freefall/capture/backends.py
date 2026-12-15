@@ -3,10 +3,11 @@
 - ScreenCaptureKit (macOS 14+): SCScreenshotManager with an SCContentFilter
   that can exclude apps by bundle id. The GPU scales to the target size, so a
   5K display costs about the same as a 1280 px one.
-- mss: portable fallback (CGWindowListCreateImage on macOS). Scales on CPU.
+- mss: Windows GDI and portable fallback. Scales on CPU.
 """
 from __future__ import annotations
 
+import sys
 import threading
 import time
 
@@ -110,30 +111,49 @@ class MSSBackend:
     name = "mss"
 
     def __init__(self) -> None:
-        import mss
+        from mss import MSS
 
-        self._mss = mss.mss()
+        # Windows requires GetWindowDC and ReleaseDC on the same thread.
+        # Capturer is built on the caller's thread, but grabs in its worker.
+        self._factory = MSS
+        self._local = threading.local()
+
+    def close(self) -> None:
+        if hasattr(self._local, "screen"):
+            self._local.screen.close()
+            del self._local.screen
 
     def grab(self, display: DisplayGeometry, max_edge: int) -> Image.Image:
+        if not hasattr(self._local, "screen"):
+            if sys.platform == "win32":
+                from .windows import ensure_dpi_awareness
+
+                ensure_dpi_awareness()
+            self._local.screen = self._factory()
+
         region = {
             "left": int(display.x),
             "top": int(display.y),
             "width": int(display.width_pt),
             "height": int(display.height_pt),
         }
-        shot = self._mss.grab(region)
+        shot = self._local.screen.grab(region)
         img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
         return downscale(img, max_edge)
 
 
 def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = None):
     errors = []
-    if prefer in ("auto", "sck", "screencapturekit"):
+    if sys.platform == "win32" and prefer in ("sck", "screencapturekit"):
+        raise CaptureError("ScreenCaptureKit is macOS-only. Use auto or mss on Windows.")
+    if sys.platform != "win32" and prefer in ("auto", "sck", "screencapturekit"):
         try:
             return SCKBackend(exclude_bundle_ids)
         except Exception as exc:  # pyobjc missing or macOS < 14
             errors.append(f"sck: {exc}")
     if prefer in ("auto", "mss"):
+        if exclude_bundle_ids:
+            raise CaptureError("--exclude-app requires ScreenCaptureKit on macOS. MSS cannot hide apps.")
         try:
             return MSSBackend()
         except Exception as exc:

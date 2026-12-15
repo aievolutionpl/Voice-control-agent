@@ -1,5 +1,7 @@
-"""Display enumeration and cursor position via Quartz (macOS only)."""
+"""Display enumeration and cursor position in the platform's global input space."""
 from __future__ import annotations
+
+import sys
 
 from ..types import DisplayGeometry
 
@@ -11,6 +13,11 @@ def _quartz():
 
 
 def list_displays() -> list[DisplayGeometry]:
+    if sys.platform == "win32":
+        from . import windows
+
+        return windows.list_displays()
+
     Q = _quartz()
     err, ids, count = Q.CGGetActiveDisplayList(16, None, None)
     if err:
@@ -39,6 +46,11 @@ def list_displays() -> list[DisplayGeometry]:
 
 
 def cursor_position() -> tuple[float, float]:
+    if sys.platform == "win32":
+        from . import windows
+
+        return windows.cursor_position()
+
     Q = _quartz()
     p = Q.CGEventGetLocation(Q.CGEventCreate(None))
     return float(p.x), float(p.y)
@@ -56,7 +68,12 @@ def pick_display(index: int = 0) -> DisplayGeometry:
     displays = list_displays()
     if not displays:
         raise RuntimeError("no active display: the screen is asleep or locked, wake it and retry")
+    if index < 0 or index > len(displays):
+        raise ValueError(f"display {index} unavailable (choose 0 or 1..{len(displays)})")
     if index > 0:
-        return displays[min(index, len(displays)) - 1]
+        return displays[index - 1]
     x, y = cursor_position()
-    return display_at(x, y, displays) or displays[0]
+    chosen = display_at(x, y, displays)
+    if chosen is None:
+        raise RuntimeError("cursor is outside active displays, choose a display explicitly")
+    return chosen

@@ -52,6 +52,7 @@ class WireGate(SafetyGate):
         cfg = session.cfg
         super().__init__(
             decider,
+            windows=session.windows,
             live=session.mode != "dry-run",
             confirm=self.ask,
             threshold=cfg.risk_threshold,

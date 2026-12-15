@@ -1,17 +1,16 @@
 """Pointer lane (Dexter): wire format, gesture mapping, a fake dexter-server
-over a unix socket, the frame guard and the session wiring. No TCP, no model."""
+over a local socket, the frame guard and the session wiring. No model."""
 
 import asyncio
 import json
 from contextlib import asynccontextmanager
 from io import BytesIO
-from tempfile import TemporaryDirectory
 
 import msgpack
 import pytest
 from PIL import Image
-from websockets.asyncio.client import unix_connect
-from websockets.asyncio.server import unix_serve
+
+from local_ws import local_server
 
 from freefall.act.executor import Executor
 from freefall.act.quartz import DryRunBackend
@@ -109,10 +108,8 @@ class FakeDexter:
 @asynccontextmanager
 async def dexter(steps, **kw):
     fake = FakeDexter(steps, **kw)
-    with TemporaryDirectory(dir="/tmp") as tmp:
-        path = tmp + "/dx"
-        async with unix_serve(fake.handler, path):
-            yield fake, (lambda url: unix_connect(path, uri=url))
+    async with local_server(fake.handler) as connect:
+        yield fake, connect
 
 
 async def run_pointer(steps, *, guard=None, jpeg=None, dispatch_ok=True, **kw):
@@ -365,12 +362,8 @@ def test_background_point_goes_through_session_brain_and_wire_sink(monkeypatch):
 
     async def run():
         hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"))
-        with TemporaryDirectory(dir="/tmp") as tmp:
-            path = tmp + "/ws"
-            async with (
-                unix_serve(hub.websocket, path),
-                unix_connect(path, uri="ws://localhost/v1/session") as ws,
-            ):
+        async with local_server(hub.websocket) as connect:
+            async with connect("ws://localhost/v1/session") as ws:
                 await send(ws, "session.create", mode="background", modes=["dry-run", "background"],
                            target_app="FixtureApp")
                 async with asyncio.timeout(3):

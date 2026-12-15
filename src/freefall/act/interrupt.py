@@ -1,11 +1,11 @@
-"""Listen-only CGEvent tap: real user input interrupts the agent, Esc x2 kills.
+"""Listen-only input monitor: real user input interrupts the agent, Esc x2 kills.
 
-The tap never modifies or blocks events (kCGEventTapOptionListenOnly). Our own
-injected events carry OUR_TAG and are ignored. Needs Input Monitoring
-permission; without it the tap cannot be created and we warn instead.
+Windows uses low-level hooks, macOS a CGEvent tap. Our own injected events
+carry OUR_TAG and are ignored.
 """
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from typing import Callable
@@ -32,6 +32,7 @@ class UserInputMonitor:
         self._loop = None
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
+        self._stopping = threading.Event()
 
     # Exposed for tests: feed a synthetic event description.
     def handle(self, kind: str, keycode: int | None, tagged: bool, now: float | None = None) -> None:
@@ -53,6 +54,20 @@ class UserInputMonitor:
         return time.monotonic() - self.last_user_input
 
     def _run(self) -> None:
+        if sys.platform == "win32":
+            try:
+                from .windows_monitor import run
+
+                run(self)
+            except Exception as exc:
+                self.error = f"Windows input monitor failed: {exc}"
+                if self._ready.is_set():
+                    # The session may already be live. Stop further input.
+                    self.killswitch.trigger(self.error)
+            finally:
+                self._ready.set()
+            return
+
         try:
             import Quartz as Q
         except Exception as exc:
@@ -103,17 +118,23 @@ class UserInputMonitor:
         Q.CFRunLoopAddSource(self._loop, src, Q.kCFRunLoopCommonModes)
         Q.CGEventTapEnable(tap, True)
         self._ready.set()
-        Q.CFRunLoopRun()
+        if not self._stopping.is_set():
+            Q.CFRunLoopRun()
 
     def start(self) -> "UserInputMonitor":
         self._thread = threading.Thread(target=self._run, name="freefall-input-tap", daemon=True)
         self._thread.start()
-        self._ready.wait(2.0)
+        if not self._ready.wait(2.0):
+            self.error = "timed out starting the input monitor"
+            self._stopping.set()
         return self
 
     def stop(self) -> None:
+        self._stopping.set()
         if self._loop is not None:
             import Quartz as Q
 
             Q.CFRunLoopStop(self._loop)
             self._loop = None
+        if sys.platform == "win32" and self._thread and self._thread is not threading.current_thread():
+            self._thread.join(timeout=1)

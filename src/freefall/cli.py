@@ -6,6 +6,7 @@ import asyncio
 import os
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 from . import __version__
@@ -69,6 +70,28 @@ def _vendor_has_key(cfg: Config, spec: str) -> bool:
 
 # ---------------------------------------------------------------------- doctor
 def _perm_checks() -> list[tuple[str, str, str]]:
+    if sys.platform == "win32":
+        from .act.interrupt import UserInputMonitor
+        from .act.windows import WindowsBackend
+        from .safety import KillSwitch
+
+        rows = []
+        try:
+            WindowsBackend()
+            rows.append(("SendInput", "available", "no input sent, elevated windows may block input"))
+        except Exception as exc:
+            rows.append(("SendInput", "ERROR", str(exc)))
+        monitor = UserInputMonitor(KillSwitch()).start()
+        monitor.stop()
+        rows.append(("Input hooks", "ERROR" if monitor.error else "ok", monitor.error or "stop on user input"))
+        try:
+            import sounddevice as sd
+
+            device = sd.query_devices(kind="input")
+            rows.append(("Microphone", "detected", device["name"]))
+        except Exception:
+            rows.append(("Microphone", "unavailable", "check Windows microphone access and install the voice extra"))
+        return rows
     rows = []
     try:
         import Quartz as Q
@@ -153,6 +176,8 @@ def doctor_fixes(perms: list[tuple[str, str, str]], key_vendors: set[str], local
     """Plain-word fixes for what `doctor` found. Empty list = nothing to fix."""
     fixes: list[str] = []
     for name, status, _why in perms:
+        if name in {"Input hooks", "SendInput"} and status == "ERROR":
+            fixes.append(f"{name} unavailable. Use an unlocked, interactive Windows desktop without elevation.")
         if name == "Microphone":
             if status == "DENIED":
                 fixes.append(f"Microphone is blocked for {host_app}. Only needed for --voice. Turn it on in "
@@ -168,8 +193,8 @@ def doctor_fixes(perms: list[tuple[str, str, str]], key_vendors: set[str], local
     usable = bool(key_vendors) or bool(local_up)
     if not usable:
         fixes.append("No model is reachable: no API key in the environment and no local server running. Pick one: "
-                     "export OPENROUTER_API_KEY=... (one key, many models), or paste a key in Freefall.app > "
-                     "Settings > Models, or start Ollama (ollama serve). To try it with no model at all: "
+                     "set the OPENROUTER_API_KEY environment variable or start Ollama (ollama serve). "
+                     "To try it with no model at all: "
                      "freefall run --provider fake:demo --text hi")
     elif not _vendor_has_key(cfg, cfg.provider):
         env = KEY_ENV_FOR.get(vendor, f"the {vendor} key")
@@ -252,7 +277,7 @@ def cmd_doctor(args) -> int:
     print(f"\nConfigured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}")
     brain_up = _port_open("127.0.0.1", 8765)
     print("Brain on 127.0.0.1:8765: " + ("running" if brain_up else
-          "not running (Freefall.app starts one by itself; by hand: freefall serve)"))
+          "not running (optional: freefall serve)"))
     if args.ping:
         print("\nPing (tiny text request, a fraction of a cent each):")
         specs = args.ping_spec or [s for v, s in DEFAULT_PING_MODELS.items() if cfg.api_key(v)]
@@ -277,7 +302,12 @@ def cmd_doctor(args) -> int:
 
 
 # ------------------------------------------------------------------------- run
-async def _run_async(args, cfg: Config) -> int:
+async def _run_async(args, cfg: Config, *, output=None, stop=None) -> int:
+    with ExitStack() as cleanup:
+        return await _session(args, cfg, cleanup, output, stop)
+
+
+async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
     from .act.executor import Executor
     from .act.quartz import DryRunBackend, QuartzBackend
     from .brain import Brain, BrainConfig, Printer, timing_table
@@ -296,12 +326,19 @@ async def _run_async(args, cfg: Config) -> int:
 
     live = bool(args.live)
     clock = SessionClock()
-    out = Printer(clock)
+    windows = sys.platform == "win32"
+    out = Printer(clock, output)
+    if live and (split_spec(cfg.provider)[0] == "fake" or (windows and args.no_tap)):
+        out("live mode requires a real provider and input monitoring")
+        return 2
     tele = Telemetry(cfg.runs_dir, clock)
+    cleanup.callback(tele.close)
     out(f"freefall {__version__} | mode={'LIVE' if live else 'dry-run (nothing is injected)'} | session {tele.session_id}")
 
     provider = get_provider(cfg.provider, cfg)
-    decider_spec = cfg.decider
+    if windows and hasattr(provider, "windows"):
+        provider.windows = True
+    decider_spec = "local" if split_spec(cfg.provider)[0] == "fake" else cfg.decider
     if not _vendor_has_key(cfg, decider_spec):
         out(f"decider {decider_spec}: key missing, using offline 'local' decider")
         decider_spec = "local"
@@ -315,7 +352,6 @@ async def _run_async(args, cfg: Config) -> int:
         backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
     except Exception as exc:
         out(f"capture unavailable: {exc}")
-        tele.close()
         return 2
     ring = FrameRing(cfg.ring_size)
     capturer = Capturer(
@@ -324,44 +360,58 @@ async def _run_async(args, cfg: Config) -> int:
     )
     out(f"capture: {backend.name} display {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} pt "
         f"@{display.scale:g}x, <= {cfg.max_edge} px, {cfg.fps:g} fps max, change-gated")
-    capturer.start()
+    killswitch = stop or KillSwitch()
+    win = None
+    if windows:
+        from .act.windows import WindowsBackend
+        from .windows_session import WindowsSession
 
-    killswitch = KillSwitch()
-    exec_backend = QuartzBackend() if live else DryRunBackend()
+        win = WindowsSession(killswitch)
+    exec_backend = DryRunBackend()
+    if live:
+        exec_backend = WindowsBackend() if windows else QuartzBackend()
     executor = Executor(exec_backend, clock, killswitch, live=live)
     gate = SafetyGate(decider, threshold=cfg.risk_threshold, timeout_s=cfg.risk_timeout_s, mode=cfg.risk_check,
-                      confirm=terminal_confirm, live=live)
+                      confirm=win.confirm if win else terminal_confirm, live=live, windows=windows)
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
+    cleanup.callback(tasks.close)
     from .act.ax import element_chain
 
     brain = Brain(
         provider=provider, decider=decider, ring=ring, executor=executor, gate=gate, clock=clock,
         telemetry=tele, tasks=tasks, killswitch=killswitch, printer=out, cursor=cursor_position,
-        ax_chain=element_chain,
+        ax_chain=None if windows else element_chain,
         config=BrainConfig(max_turns=cfg.max_turns, max_seconds=cfg.max_seconds, max_tokens=cfg.max_tokens,
                            frames_per_turn=cfg.frames_per_turn, app_response_timeout_s=cfg.app_response_timeout_s,
                            coordinate_space=cfg.coordinate_space,
-                           dry_run=not live, show_events=not args.quiet),
+                           windows=windows, dry_run=not live, show_events=not args.quiet),
     )
 
     monitor = None
     if not args.no_tap:
         from .act.interrupt import UserInputMonitor
 
+        loop = asyncio.get_running_loop()
+        interrupt = win.user_input if win else lambda kind: loop.call_soon_threadsafe(brain.interrupt, f"user {kind}")
         monitor = UserInputMonitor(
             killswitch,
-            on_user_input=(lambda kind: brain.interrupt(f"user {kind}")) if live else None,
-            on_kill=lambda: out("KILL SWITCH: Esc x2, stopping"),
+            on_user_input=interrupt if live else None,
+            on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping"),
         ).start()
+        cleanup.callback(monitor.stop)
         brain.user_idle = monitor.idle_for
         if monitor.error:
             out(f"warning: {monitor.error}; Esc x2 and user-input interruption are OFF")
             if live:
-                out("refusing --live without the input tap (needs Input Monitoring). Use --no-tap to override.")
-                capturer.stop()
+                out("refusing --live without a working input monitor")
                 return 2
         else:
-            out("input tap on: Esc twice within 1 s stops everything" + ("; your input pauses the agent" if live else ""))
+            behavior = "stops" if windows else "pauses"
+            out("Esc twice within 1 s stops everything" + (f"; your input {behavior} the agent" if live else ""))
+
+    capturer.start()
+    cleanup.callback(capturer.stop)
+    watcher = asyncio.create_task(win.watch(asyncio.current_task(), capturer, live)) if win else None
 
     task_text = args.text
     voice_task = None
@@ -377,16 +427,21 @@ async def _run_async(args, cfg: Config) -> int:
             return 2
         out(f"task: {task_text}")
         result = await brain.run(task_text)
+    except asyncio.CancelledError:
+        if not killswitch.stopped:
+            raise
+        out(f"stopped: {killswitch.reason}")
+        return 1
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
         raise
     finally:
         executor.release_all()
-        capturer.stop()
-        if monitor:
-            monitor.stop()
+        if watcher:
+            watcher.cancel()
         if voice_task:
             voice_task.cancel()
+            await asyncio.gather(voice_task, return_exceptions=True)
         await aclose_all()
 
     if result.status == "unverified":
@@ -396,15 +451,16 @@ async def _run_async(args, cfg: Config) -> int:
     else:
         out(f"result: {result.status} after {result.turns} turn(s), {result.commands} command(s)"
             + (f": {result.summary}" if result.summary else "") + (f" [{result.error}]" if result.error else ""))
-    print("\nPer-action clocks (ms): obs=observation net=transport inf=inference line=writing the line "
-          "disp=dispatch app=app response fb=feedback")
-    print(timing_table(result.timings))
-    cs = capturer.stats
-    print(f"\ncapture: {cs['grabs']} grabs, {cs['kept']} kept by change gate, last grab {cs['grab_ms']} ms, "
-          f"encode {cs['encode_ms']} ms" + (f", errors {cs['errors']} ({capturer.last_error})" if cs["errors"] else ""))
-    print(f"log: {tele.path}")
-    tele.close()
-    tasks.close()
+    if output is None:
+        out.raw("\nPer-action clocks (ms): obs=observation net=transport inf=inference line=writing the line "
+              "disp=dispatch app=app response fb=feedback")
+        out.raw(timing_table(result.timings))
+        cs = capturer.stats
+        out.raw(f"\ncapture: {cs['grabs']} grabs, {cs['kept']} kept by change gate, last grab {cs['grab_ms']} ms, "
+              f"encode {cs['encode_ms']} ms" + (f", errors {cs['errors']} ({capturer.last_error})" if cs["errors"] else ""))
+        out.raw(f"log: {tele.path}")
+    elif capturer.last_error:
+        out(f"capture error: {capturer.last_error}")
     ok = {"done", "max_turns"} | ({"unverified"} if not live else set())  # dry-run cannot verify
     return 0 if result.status in ok else 1
 
@@ -432,12 +488,23 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     out(f"voice: {'file ' + args.voice_file if args.voice_file else 'microphone'} -> VAD -> {stt.name}")
 
     async def run_pipe():
-        await pipe.run(source)
+        try:
+            await pipe.run(source)
+        except Exception as exc:
+            if not first.done():
+                first.set_exception(exc)
+            return
         if not first.done():
             first.set_result(None)
 
-    brain._voice_task = asyncio.create_task(run_pipe())  # type: ignore[attr-defined]
-    return await first
+    task = asyncio.create_task(run_pipe())
+    brain._voice_task = task  # type: ignore[attr-defined]
+    try:
+        return await first
+    except BaseException:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        raise
 
 
 def cmd_run(args) -> int:
@@ -447,9 +514,12 @@ def cmd_run(args) -> int:
             print(f"refusing --live: {cfg.provider} is a scripted model that does not look at the screen, "
                   "so it runs in dry-run only. Pick a real model for --live.")
             return 2
+        if sys.platform == "win32" and args.no_tap:
+            print("refusing --live without the Windows input monitor")
+            return 2
         cfg.dry_run = False
         if not args.yes_live:
-            print("LIVE mode moves your mouse and types on this Mac. Esc twice stops it.")
+            print("LIVE mode moves your mouse and types on this computer. Esc twice stops it.")
             if input("Type 'live' to continue: ").strip() != "live":
                 print("aborted")
                 return 2
@@ -500,6 +570,9 @@ def cmd_replay(args) -> int:
 # ----------------------------------------------------------------------- bench
 def cmd_bench(args) -> int:
     if args.target == "live":
+        if sys.platform == "win32":
+            print("bench live requires the macOS FixtureApp. Use freefall bench for Windows capture.")
+            return 2
         from .bench_live import bench_live
 
         cfg = _config_from_args(args)
@@ -515,15 +588,18 @@ def cmd_bench(args) -> int:
     display = pick_display(cfg.display)
     backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
     grabs, encs, sizes = [], [], []
-    for _ in range(args.n):
-        t0 = time.perf_counter()
-        img = backend.grab(display, cfg.max_edge)
-        t1 = time.perf_counter()
-        jpeg = encode_jpeg(img, cfg.jpeg_quality)
-        t2 = time.perf_counter()
-        grabs.append((t1 - t0) * 1000)
-        encs.append((t2 - t1) * 1000)
-        sizes.append(len(jpeg))
+    with ExitStack() as cleanup:
+        if hasattr(backend, 'close'):
+            cleanup.callback(backend.close)
+        for _ in range(args.n):
+            t0 = time.perf_counter()
+            img = backend.grab(display, cfg.max_edge)
+            t1 = time.perf_counter()
+            jpeg = encode_jpeg(img, cfg.jpeg_quality)
+            t2 = time.perf_counter()
+            grabs.append((t1 - t0) * 1000)
+            encs.append((t2 - t1) * 1000)
+            sizes.append(len(jpeg))
     med = lambda xs: sorted(xs)[len(xs) // 2]  # noqa: E731
     print(f"capture {backend.name}: {img.width}x{img.height}, grab median {med(grabs):.1f} ms, "
           f"jpeg q{cfg.jpeg_quality} median {med(encs):.1f} ms, {med(sizes) // 1024} KB")
@@ -535,7 +611,7 @@ def cmd_bench(args) -> int:
 
 # ------------------------------------------------------------------------ main
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="freefall", description="Voice-and-screen computer-use agent for macOS")
+    p = argparse.ArgumentParser(prog="freefall", description="Voice-and-screen computer-use agent for Windows and macOS")
     p.add_argument("--version", action="version", version=f"freefall {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -544,7 +620,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--key-env", action="append", metavar="VENDOR=ENV",
                         help="read VENDOR's key from env var ENV (e.g. anthropic=MY_CLAUDE_KEY)")
         sp.add_argument("--display", type=int, help="0 = display under cursor (default), N = Nth display")
-        sp.add_argument("--exclude-app", action="append", metavar="BUNDLE_ID", help="hide an app from capture")
+        sp.add_argument("--exclude-app", action="append", metavar="BUNDLE_ID", help="hide an app from capture (macOS only)")
         sp.add_argument("--capture-backend", default="auto", choices=["auto", "sck", "mss"])
 
     r = sub.add_parser("run", help="run the agent loop")
@@ -557,12 +633,12 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--stt", help="speech-to-text spec, e.g. openai:gpt-4o-mini-transcribe")
     mode = r.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True, help="print commands, inject nothing (default)")
-    mode.add_argument("--live", action="store_true", help="inject real input with CGEvent")
+    mode.add_argument("--live", action="store_true", help="control the mouse and keyboard")
     r.add_argument("--yes-live", action="store_true", help="skip the interactive live-mode confirmation")
     r.add_argument("--max-turns", type=int)
     r.add_argument("--fps", type=float)
     r.add_argument("--runs-dir")
-    r.add_argument("--no-tap", action="store_true", help="do not install the listen-only input tap")
+    r.add_argument("--no-tap", action="store_true", help="skip monitoring (unavailable with --live on Windows)")
     r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
     r.set_defaults(func=cmd_run)
 

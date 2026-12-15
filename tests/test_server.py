@@ -1,16 +1,18 @@
-"""No TCP, external services or real OS input. Exercise actual WebSocket frames."""
+"""No external services or real OS input. Exercise actual WebSocket frames."""
 
 import asyncio
 import json
+import sys
 from contextlib import asynccontextmanager
 from io import BytesIO
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
-from websockets.asyncio.server import unix_serve
-from websockets.asyncio.client import unix_connect
 from mcp.shared.memory import create_connected_server_and_client_session
+
+from local_ws import local_server
 
 from freefall.config import Config
 from freefall.mcp import build
@@ -45,12 +47,8 @@ async def until(ws, kind, **fields):
 @asynccontextmanager
 async def client(mode="dry-run"):
     hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"))
-    with TemporaryDirectory(dir="/tmp") as tmp:
-        path = tmp + "/ws"
-        async with (
-            unix_serve(hub.websocket, path),
-            unix_connect(path, uri="ws://localhost/v1/session") as ws,
-        ):
+    async with local_server(hub.websocket) as connect:
+        async with connect("ws://localhost/v1/session") as ws:
             await send(
                 ws,
                 "session.create",
@@ -215,7 +213,8 @@ def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
                 yield listener
 
         monkeypatch.setattr(server, "listen", capture_port)
-        monkeypatch.setattr(server, "socket_path", lambda port: Path(directory) / "test.sock")
+        if sys.platform != "win32":
+            monkeypatch.setattr(server, "socket_path", lambda port: Path(directory) / "test.sock")
         task = asyncio.create_task(server.serve("127.0.0.1", 0, Config()))
         try:
             uri = f"ws://127.0.0.1:{await asyncio.wait_for(ready, 5)}/v1/session"
@@ -232,7 +231,7 @@ def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    with TemporaryDirectory(dir="/tmp") as directory:
+    with TemporaryDirectory(dir=None if sys.platform == "win32" else "/tmp") as directory:
         asyncio.run(run())
 
 
@@ -306,7 +305,8 @@ def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
     from freefall.types import DisplayGeometry, Frame
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("freefall.mcp.socket_path", lambda _: "unused")
+    if sys.platform != "win32":
+        monkeypatch.setattr("freefall.mcp.socket_path", lambda _: "unused")
     monkeypatch.setattr(
         "freefall.mcp.load_config", lambda: Config(provider="fake", decider="fake")
     )
@@ -330,6 +330,37 @@ def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
                     await bridge.call("set_mode", mode=mode)
         finally:
             await bridge.close()
+
+    asyncio.run(run())
+
+
+def test_windows_mcp_uses_local_simulation_and_leaves_swift_clients_unchanged(monkeypatch):
+    from freefall import server
+    from freefall.mcp import Bridge
+
+    win = SimpleNamespace(platform="win32")
+    monkeypatch.setattr(server, "sys", win)
+    monkeypatch.setattr(server.session, "sys", win)
+    cfg = Config(provider="gemini-computer-use:test", decider="fake")
+    monkeypatch.setattr("freefall.mcp.load_config", lambda: cfg)
+    assert server.socket_path(8765) is None
+
+    async def run():
+        bridge = Bridge()
+        client = Session(cfg, ws=object())
+        try:
+            assert await bridge.call("tasks") == []
+            with pytest.raises(ValueError, match="mode unavailable"):
+                await bridge.call("run_task", mode="drive", text="test")
+            assert bridge.local.capture is None
+            for session, windows in ((bridge.local, True), (client, False)):
+                brain = session.brain()
+                assert brain.cfg.windows is windows
+                assert brain.gate.windows is windows
+                assert brain.provider.windows is windows
+        finally:
+            await bridge.close()
+            await client.close()
 
     asyncio.run(run())
 

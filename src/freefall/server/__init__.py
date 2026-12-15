@@ -4,6 +4,8 @@ import asyncio
 import json
 import os
 import struct
+import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 from websockets.asyncio.server import serve as listen
@@ -13,7 +15,11 @@ from .dispatch import DryRunOnly
 from .session import Session
 
 
-def socket_path(port):
+def socket_path(port: int) -> Path | None:
+    # Windows has no asyncio Unix sockets or Unix owner permissions. Don't
+    # substitute a TCP listener for the private MCP control channel.
+    if sys.platform == "win32":
+        return None
     directory = Path.home() / ".freefall"
     directory.mkdir(mode=0o700, exist_ok=True)
     info = directory.stat()
@@ -94,6 +100,8 @@ class Hub:
 
 async def serve(host, port, cfg):
     hub = Hub(cfg)
+    path = socket_path(port)
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None]):
-        async with await asyncio.start_unix_server(hub.control, socket_path(port)):
+        control = await asyncio.start_unix_server(hub.control, path) if path is not None else nullcontext()
+        async with control:
             await asyncio.Future()

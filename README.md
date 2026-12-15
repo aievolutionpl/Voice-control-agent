@@ -6,21 +6,27 @@
   </picture>
 </h1>
 
-<p align="center">
-  <a href="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml"><img src="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 or later">
-</p>
+# Freefall for Windows
 
-<p align="center"><b>The #1 open-source alternative to OpenAI Skydive. Talk, it clicks.</b></p>
+Windows 10 and 11 x64 preview based on [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall). MIT licensed. This fork keeps the original Swift app and adds a Polish desktop client and Windows support to the Python CLI.
 
-<p align="center">
-  <img src="assets/freefall-hook-talk-small.gif" alt="Freefall in motion: you say what you want, and the Freefall companion flies to the right spot on screen and does it." width="420">
-</p>
+**[Instrukcja po polsku i budowa paczki ZIP](WINDOWS.md)**
 
-Freefall is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
+Extract the entire portable ZIP and open **Freefall.exe**. Choose **Uruchom demo** for an offline simulation. To run from a source checkout with Python 3.12 and Tcl/Tk, open PowerShell in this folder and run
 
-## Try it in 60 seconds
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install ".[voice]"
+.\.venv\Scripts\freefall-desktop.exe
+```
+
+- **Windows desktop** — select a display, type or dictate a task, review a simulation, or explicitly enable foreground mouse and keyboard control. The desktop uses a local risk checker. Dictation uses OpenAI after confirmation.
+- **CLI** — run `.\.venv\Scripts\freefall.exe doctor` or `.\.venv\Scripts\freefall.exe run --provider fake:demo --text demo`. Live input uses Win32 SendInput. Double Escape stops the session. Mouse movement or typing stops live control outside confirmation dialogs.
+- **Privacy** — even in dry-run a real model receives images of the entire selected display. Close sensitive windows first. MSS cannot hide individual apps. Windows MCP sessions only simulate actions. Background, AX, the floating companion and continuous realtime conversations require the Mac client.
+
+The following reference describes upstream macOS features and the shared Python engine. For Windows-specific instructions and limits see [WINDOWS.md](WINDOWS.md).
+
+## Try it on macOS
 
 You need macOS 14 or later, the Command Line Tools (`xcode-select --install`, no Xcode) and Python 3.11+ or [uv](https://docs.astral.sh/uv/).
 
@@ -330,7 +336,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** Not yet. Freefall is macOS 14 or later.
+**Windows or Linux?** See the [Windows preview](WINDOWS.md). Linux desktop control is unsupported.
 
 ## Roadmap
 

@@ -1,0 +1,39 @@
+name: Windows
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install ".[dev,voice]"
+      - name: Run offline tests
+        run: python -m pytest
+      - name: Build Windows x64 ZIP
+        run: |
+          python -m pip install uv==0.13.9 ziglang==0.14.1
+          python scripts/windows/build.py
+      - name: Check packaged interpreter and imports
+        run: |
+          Expand-Archive dist/Freefall-Windows-x64.zip dist/check
+          $python = "dist/check/Freefall-Windows-x64/runtime/python.exe"
+          & $python -I -c "import freefall.desktop, freefall.mcp, sounddevice, mss, PIL.Image, _tkinter"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python -I -m freefall.cli --version
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Freefall-Windows-x64
+          path: dist/Freefall-Windows-x64.zip
+          if-no-files-found: error

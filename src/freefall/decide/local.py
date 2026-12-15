@@ -14,6 +14,7 @@ from .base import Answer, Question
 
 RISKY = re.compile(
     r"\b(send|sent|delete|remove|erase|trash|buy|purchase|pay|payment|checkout|order|"
+    r"wyślij|usuń|kup|zapłać|przelej|opublikuj|potwierdź|zamów|wyloguj|odinstaluj|"
     r"transfer|wire|publish|post|tweet|submit|confirm|unsubscribe|uninstall|format|"
     r"sudo|rm\s+-rf|drop\s+table|reset|sign\s*out|log\s*out|empty\s+trash|permanently)\b",
     re.I,
@@ -21,6 +22,7 @@ RISKY = re.compile(
 MILD = re.compile(r"\b(save|download|install|accept|allow|share|invite|reply|forward|close|quit)\b", re.I)
 IMPERATIVE = re.compile(
     r"\b(open|search|click|go to|find|show|type|scroll|close|play|send|write|move|start|stop|"
+    r"otwórz|wyszukaj|kliknij|przejdź|znajdź|pokaż|wpisz|przewiń|zamknij|napisz|uruchom|proszę|"
     r"can you|could you|please|help me|let'?s|freefall)\b",
     re.I,
 )

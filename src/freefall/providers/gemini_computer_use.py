@@ -148,6 +148,7 @@ def action_to_lines(
     width: int,
     height: int,
     require_confirmation_blocks: bool = True,
+    windows: bool = False,
 ) -> list[str]:
     """Convert one Gemini Computer Use function call into Freefall command lines.
 
@@ -252,7 +253,7 @@ def action_to_lines(
                 return [_unsupported_say(action, data, "invalid x/y for type")]
             lines.append(f"click {pt[0]} {pt[1]}")
         if data.get("clear_before_typing"):
-            lines.append("press cmd+a")
+            lines.append("press ctrl+a" if windows else "press cmd+a")
             lines.append("press delete")
         text = data.get("text")
         if isinstance(text, str) and text:
@@ -432,6 +433,7 @@ class GeminiComputerUseProvider:
         self.enable_prompt_injection_detection = enable_prompt_injection_detection
         self.thinking_level = thinking_level
         self.require_confirmation_blocks = require_confirmation_blocks
+        self.windows = False
         self.timing = StreamTiming()
 
     async def stream(
@@ -501,6 +503,7 @@ class GeminiComputerUseProvider:
                             width=width,
                             height=height,
                             require_confirmation_blocks=self.require_confirmation_blocks,
+                            windows=self.windows,
                         )
                         for line in lines:
                             self.timing.mark_token()

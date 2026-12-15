@@ -78,6 +78,14 @@ class Capturer:
         return frame
 
     def _run(self) -> None:
+        try:
+            self._capture_loop()
+        finally:
+            close = getattr(self.backend, "close", None)
+            if close:
+                close()
+
+    def _capture_loop(self) -> None:
         period = 1.0 / max(self.fps, 0.1)
         while not self._stop.is_set():
             start = time.monotonic()

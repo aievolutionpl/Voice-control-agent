@@ -57,13 +57,18 @@ class Bridge:
             await self.local.close()
             self.local = None
 
-    async def call(self, op, **args):
+    async def _connect(self):
         path = socket_path(int(os.getenv("FREEFALL_PORT", "8765")))
+        if path is None:
+            return None
         try:
-            reader, writer = await asyncio.open_unix_connection(path, limit=16 << 20)
+            return await asyncio.open_unix_connection(path, limit=16 << 20)
         except (FileNotFoundError, ConnectionRefusedError):
-            pass
-        else:
+            return None
+
+    async def call(self, op, **args):
+        if connection := await self._connect():
+            reader, writer = connection
             try:
                 writer.write(json.dumps(dict(op=op, **args)).encode() + b"\n")
                 await writer.drain()

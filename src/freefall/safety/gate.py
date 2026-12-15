@@ -30,6 +30,15 @@ DENY_TEXT = re.compile(
     r"curl[^|]*\|\s*(ba|z)?sh|wget[^|]*\|\s*(ba|z)?sh|\bdiskutil\s+erase|csrutil\s+disable)",
     re.I,
 )
+WINDOWS_DENY_TEXT = re.compile(
+    r"\b(remove-item|clear-disk|format-volume|diskpart|invoke-expression|iex|stop-computer)\b|"
+    r"\b(?:del|erase|rmdir|rd)\s+/[fsq]|\bformat\s+[a-z]:|\bshutdown(?:\.exe)?\s+[/\-]",
+    re.I,
+)
+WINDOWS_CONFIRM = [
+    {"option", "f4"}, {"control", "w"}, {"control", "x"}, {"forwarddelete"},
+    {"cmd", "r"}, {"cmd", "l"}, {"cmd", "x"}, {"control", "return"},
+]
 CONFIRM_COMBOS = [
     {"cmd", "delete"},
     {"cmd", "shift", "delete"},
@@ -77,6 +86,7 @@ class SafetyGate:
         levels: int = 5,
         confirm: Callable[[Command, Verdict], Awaitable[bool]] | None = None,
         live: bool = False,
+        windows: bool = False,
     ):
         self.decider = decider
         self.fallback = LocalDecider()
@@ -86,10 +96,13 @@ class SafetyGate:
         self.levels = levels
         self.confirm = confirm
         self.live = live
+        self.windows = windows
         self.held: set[str] = set()
 
     def rule_check(self, cmd: Command) -> Verdict | None:
-        if cmd.verb == "type" and DENY_TEXT.search(cmd.args["text"]):
+        if cmd.verb == "type" and (
+            DENY_TEXT.search(cmd.args["text"]) or (self.windows and WINDOWS_DENY_TEXT.search(cmd.args["text"]))
+        ):
             return Verdict("deny", "dangerous shell text")
         if cmd.verb == "drag" or (cmd.verb == "hold" and cmd.args["key"] != "mouse"):
             return Verdict("confirm", "persistent input or drag")
@@ -98,7 +111,7 @@ class SafetyGate:
                     for k in cmd.args["keys"]}
             if {"cmd", "v"} <= keys or {"control", "v"} <= keys:
                 return Verdict("confirm", "clipboard contents are unknown")
-            if any(c <= keys for c in CONFIRM_COMBOS):
+            if any(c <= keys for c in CONFIRM_COMBOS) or (self.windows and any(c <= keys for c in WINDOWS_CONFIRM)):
                 return Verdict("confirm", f"irreversible key combo {'+'.join(cmd.args['keys'])}")
         return None
 
@@ -109,6 +122,10 @@ class SafetyGate:
             return False
         if cmd.verb == "press":
             keys = set(cmd.args["keys"])
+            if self.windows:
+                # The parser normalizes Win to cmd. Mac shortcuts such as cmd+r
+                # have very different meanings on this desktop.
+                return not keys <= SAFE_KEYS
             return not (keys <= SAFE_KEYS or keys in SAFE_COMBOS)
         return True
 

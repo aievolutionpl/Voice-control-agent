@@ -76,6 +76,10 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
     v = cmd.verb
     if v in {"move", "click", "double", "scroll", "drag"} and mapping is None:
         raise ValueError("pointer command without a frame mapping")
+    if held.button and v in {"click", "double", "drag"}:
+        # HeldState tracks one button. Overwriting it would lose the release
+        # on stop, for example after "hold mouse right" then a left click.
+        raise ValueError("release the held mouse button before clicking or dragging")
 
     if v == "move":
         x, y = mapping.to_global(a["x"], a["y"])

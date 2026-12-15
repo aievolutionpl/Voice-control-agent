@@ -4,6 +4,7 @@ import asyncio
 import json
 import math
 import struct
+import sys
 import uuid
 from dataclasses import asdict
 from io import BytesIO
@@ -28,6 +29,8 @@ class Session:
     def __init__(self, cfg, ws=None):
         self.ws = ws
         self.local = ws is None
+        # A connected Swift client controls its Mac, even if the server is on Windows.
+        self.windows = self.local and sys.platform == "win32"
         self.cfg = cfg
         self.id = "s_" + uuid.uuid4().hex
         self.clock = SessionClock()
@@ -338,8 +341,11 @@ class Session:
         decision = get_decider(decider or cfg.decider, cfg)
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sink.held.keys = list(self.state.get("held", []))
+        planner = get_provider(provider or cfg.provider, cfg)
+        if hasattr(planner, "windows"):
+            planner.windows = self.windows
         b = SessionBrain(
-            provider=get_provider(provider or cfg.provider, cfg),
+            provider=planner,
             decider=decision,
             ring=self.ring,
             executor=sink,
@@ -350,6 +356,7 @@ class Session:
             pointer=self.pointer(),
             telemetry=self.telemetry,
             config=BrainConfig(
+                windows=self.windows,
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.max_turns,
                 max_seconds=cfg.max_seconds,

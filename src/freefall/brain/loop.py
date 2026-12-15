@@ -52,6 +52,7 @@ class BrainConfig:
     show_events: bool = True
     # How the planner writes X Y: "auto" (the provider's convention), "pixels"
     # or "norm1000" (a 0-1000 grid, converted to the frame's pixels).
+    windows: bool = False
     coordinate_space: str = "auto"
 
 
@@ -436,7 +437,7 @@ class Brain:
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
-        messages = [Message("system", system_prompt(self.space, pointer=self.pointer is not None)),
+        messages = [Message("system", system_prompt(self.space, pointer=self.pointer is not None, windows=self.cfg.windows)),
                     Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
@@ -647,7 +648,7 @@ class Brain:
             self.tasks.add(task, activate=True)
         first = await self.ring.wait_first(timeout=5.0)
         if first is None:
-            return RunResult("error", error="no frames captured (Screen Recording permission?)")
+            return RunResult("error", error="no frames captured (check screen access)")
         if self.transcript:
             await self.ground_target(self.transcript[-1], first)
         else:
