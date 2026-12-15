@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, Mock
 
 import mss
 import pytest
+from PIL import Image, ImageDraw, ImageFont
 
 from freefall.act.mapping import Mapping
 from freefall.capture import FrameRing, backends, capturer, displays, windows
@@ -170,6 +171,8 @@ def test_ring_notifies_all_matching_readers_and_removes_cancelled_waits():
         readers = [asyncio.create_task(ring.wait_change_after(1, 1)) for _ in range(3)]
         await asyncio.sleep(0)
         assert ring.capture_requested.is_set()
+        assert not ring.awaiting_reaction(1)
+        assert ring.awaiting_reaction(2)
         readers.pop().cancel()
         ring.push(Frame(b"x", 1, 1, 2, changed=False))
         await asyncio.sleep(0)
@@ -178,11 +181,73 @@ def test_ring_notifies_all_matching_readers_and_removes_cancelled_waits():
         worker.start()
         worker.join()
         assert all(frame.t == 3 for frame in await asyncio.gather(*readers))
+        assert not ring.awaiting_reaction(4)
         ring.capture_requested.clear()
         assert await ring.wait_change_after(1, 1)
         assert not ring.capture_requested.is_set()  # a matching frame is already present
         assert await ring.wait_change_after(3, 0.01) is None
         assert not ring._waiters
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", [(768, 432), (1280, 720), (1920, 1080)])
+@pytest.mark.parametrize("edit", ["type", "checkbox"])
+def test_live_edit_wakes_planner_before_heartbeat(size, edit):
+    async def run():
+        # Virtual session clock. No real desktop or wall-clock latency threshold.
+        img = Image.new("RGB", size, "white")
+        clock = Mock()
+        clock.now.side_effect = [0, 0.25, 0.5, 0.51, 0.54, 0.60, 0.75]
+        capture = Capturer(SimpleNamespace(grab=lambda *_: img, name="mss"), None,
+                           clock, boost_after_action=True)
+        first = capture.capture_once()
+        draw = ImageDraw.Draw(img)
+        # A prior small update must not be mistaken for a later action.
+        draw.rectangle((20, 20, 36, 36), fill="black")
+        assert capture.capture_once() is None
+        reader = asyncio.create_task(capture.ring.wait_change_after(0.5, 1.5))
+        await asyncio.sleep(0)
+        assert capture.capture_once() is None  # same instant as dispatch
+        assert capture.capture_once() is None  # still unchanged
+        draw.line((300, 200, 300, 219), width=2, fill="black")
+        assert capture.capture_once() is None  # caret only
+        assert first.meta["verified_t"] == 0.54
+        if edit == "type":
+            draw.text((320, 200), "Hello", font=ImageFont.load_default(size=16), fill="black")
+        else:
+            draw.rectangle((320, 200, 332, 212), fill="#0066ff")
+        reaction = capture.capture_once()
+        assert reaction is not None and reaction.changed and reaction.diff < capture.gate.threshold
+        assert reaction.t == 0.60 and reaction.jpeg != first.jpeg
+        assert await reader is reaction
+        assert not capture.ring.awaiting_reaction(0.75)
+        draw.rectangle((350, 200, 362, 212), fill="#0066ff")
+        assert capture.capture_once() is None  # normal gate restored
+
+    asyncio.run(run())
+
+
+def test_small_edit_detection_requires_enabled_boost_and_a_live_waiter():
+    async def run():
+        img = Image.new("RGB", (1280, 720), "white")
+        clock = Mock()
+        clock.now.side_effect = [0, 0.1, 0.2]
+        capture = Capturer(SimpleNamespace(grab=lambda *_: img, name="mss"), None, clock)
+        capture.capture_once()
+        reader = asyncio.create_task(capture.ring.wait_change_after(0, 1))
+        await asyncio.sleep(0)
+        assert capture.ring.awaiting_reaction(0.1)
+        draw = ImageDraw.Draw(img)
+        draw.rectangle((200, 200, 212, 212), fill="black")
+        assert capture.capture_once() is None  # no boost configured
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+        assert not capture.ring.awaiting_reaction(0.2)
+        capture.boost_after_action = True
+        draw.rectangle((230, 200, 242, 212), fill="black")
+        assert capture.capture_once() is None
 
     asyncio.run(run())
 

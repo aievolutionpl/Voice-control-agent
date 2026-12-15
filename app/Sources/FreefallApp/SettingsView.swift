@@ -22,6 +22,7 @@ struct SettingsView: View {
 
     @ObservedObject var state: AppState
     @State var pane: Pane? = .general
+    @StateObject var perms = PermissionsModel()
 
     var body: some View {
         NavigationSplitView {
@@ -64,7 +65,7 @@ struct SettingsView: View {
         Form {
             Section(header: FormHeader("Behaviour")) {
                 LabeledContent("Input mode") {
-                    ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent).frame(width: 250)
+                    ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent).frame(width: 250).disabled(state.live)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
@@ -74,13 +75,13 @@ struct SettingsView: View {
                         Slider(value: $state.speed, in: 0...1, step: 0.5).frame(width: 150)
                         Text("Fast").font(T.caption).foregroundStyle(P.ink3)
                     }
-                    Text("Careful waits for the screen to settle after every step.").font(T.callout).foregroundStyle(P.ink2)
+                    Text("Next connection uses up to \(state.speed >= 1 ? 8 : state.speed <= 0 ? 2 : 4) fps. Fast and Live skip the cursor flight before each action.").font(T.callout).foregroundStyle(P.ink2)
                 }
                 Toggle("Show the buddy", isOn: $state.showBuddy)
                 Toggle("Follow my cursor when idle", isOn: $state.followCursor)
             }
             safetySection
-            brainSection
+            brainSection.disabled(state.live)
         }
     }
 
@@ -96,7 +97,7 @@ struct SettingsView: View {
                     Text("Drive uses your real mouse and keyboard. Press Esc twice to stop.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
-            LabeledContent("Stop") { Text("Esc twice, always on").foregroundStyle(P.ink2) }
+            LabeledContent("Stop") { Text("Esc twice with Input Monitoring").foregroundStyle(P.ink2) }
         }
     }
 
@@ -115,7 +116,7 @@ struct SettingsView: View {
             Toggle(isOn: $state.autoStartBrain) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Start the brain automatically")
-                    Text("When nothing answers at a local brain URL, Freefall starts one with your model and keys.")
+                    Text("When the local server is offline, the app can start it with your selected model and keys.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
@@ -150,11 +151,7 @@ struct SettingsView: View {
         }
     }
 
-    @State var keyDraft = ""
     @State var keyAccount = "OPENAI_API_KEY"
-    @State var keySaved = false
-    @State var replacing = false
-    @State var saveFailed = false
 
     var models: some View {
         Form {
@@ -163,34 +160,12 @@ struct SettingsView: View {
                 Picker("Key", selection: $keyAccount) {
                     ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
                 }
-                .onChange(of: keyAccount) { _, _ in
-                    replacing = false
-                    saveFailed = false
-                    keyDraft = ""
-                }
-                if KeychainStore.has(account: keyAccount) && !replacing {
-                    LabeledContent("Saved in Keychain") {
-                        Button("Replace") { replacing = true }
-                    }
-                } else {
-                    HStack {
-                        SecureField("Paste the key", text: $keyDraft)
-                        Button("Save") {
-                            saveFailed = !KeychainStore.save(keyDraft.trimmingCharacters(in: .whitespacesAndNewlines), account: keyAccount)
-                            guard !saveFailed else { return }
-                            replacing = false
-                            keyDraft = ""
-                            keySaved.toggle()
-                            state.brainSettingsChanged()
-                        }.disabled(keyDraft.isEmpty)
-                    }
-                }
-                if saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
-                Text("Keys stay in your login Keychain. Freefall hands them to the brain it starts on this Mac; they are never written to files. A brain you start yourself reads environment variables.")
+                KeychainField(state: state, account: keyAccount).id(keyAccount)
+                Text("Keys are stored in your login Keychain and passed to the local server when it starts. External servers use their own credentials.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
-            .id(keySaved)
         }
+        .disabled(state.live)
     }
 
     var safety: some View { Form { safetySection } }
@@ -202,18 +177,21 @@ struct SettingsView: View {
                 Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Permissions")) {
-                permissionRow("Screen Recording", CGPreflightScreenCaptureAccess(), "Privacy_ScreenCapture")
-                permissionRow("Accessibility", AXIsProcessTrusted(), "Privacy_Accessibility")
-                permissionRow("Microphone", MicStreamer.permission == .authorized, "Privacy_Microphone")
+                permissionRow("Screen Recording", perms.screen, "Privacy_ScreenCapture")
+                permissionRow("Accessibility", perms.accessibility, "Privacy_Accessibility")
+                permissionRow("Input Monitoring", perms.input, "Privacy_ListenEvent")
+                permissionRow("Microphone", perms.microphone, "Privacy_Microphone")
             }
         }
+        .onAppear { perms.poll() }
+        .onDisappear { perms.timer?.invalidate() }
     }
 
     func permissionRow(_ name: String, _ ok: Bool, _ pane: String) -> some View {
         LabeledContent(name) {
             HStack {
                 Image(systemName: ok ? "checkmark.circle.fill" : "circle").foregroundStyle(ok ? P.landed : P.ink3)
-                Button("Open") { PermissionsModel.open(pane) }
+                Button(ok ? "Manage" : "Allow") { PermissionsModel.request(pane) }.accessibilityLabel("Manage \(name)")
             }
         }
     }
@@ -230,10 +208,18 @@ struct SettingsView: View {
 
     var voice: some View {
         Form {
-            Section(header: FormHeader("Voice")) {
+            Section(header: FormHeader("Live conversation")) {
+                LivePreferences(state: state)
+                let account = LiveProviders.keyAccount(state.liveProvider)
+                KeychainField(state: state, account: account).id(account)
+                Text("Live requires API access. ChatGPT subscriptions do not pay for API audio. Use headphones to avoid echo.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
+            Section(header: FormHeader("Push to talk")) {
                 LabeledContent("Microphone") { Text("System default").foregroundStyle(P.ink2) }
-                LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
-                Text("The microphone opens only while you hold the talk keys.").font(T.callout).foregroundStyle(P.ink2)
+                LabeledContent("Format") { Text("24 kHz mono, 20 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
+                Text("Hold Control–Space to dictate a task. The server uses OpenAI transcription by default. In Live, the microphone streams until you mute or stop.")
+                    .font(T.callout).foregroundStyle(P.ink2)
             }
         }
     }
@@ -244,7 +230,7 @@ struct SettingsView: View {
                 HStack(spacing: 12) {
                     DropMark(size: 36)
                     VStack(alignment: .leading) {
-                        Text("Freefall").font(T.title)
+                        Text("Voice-control-agent").font(T.title)
                         Text("Version \(Freefall.version). Open source, model-agnostic.").font(T.callout).foregroundStyle(P.ink2)
                     }
                 }

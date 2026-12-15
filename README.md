@@ -2,27 +2,43 @@
 
 [![Windows build and tests](https://github.com/aievolutionpl/Voice-control-agent/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/aievolutionpl/Voice-control-agent/actions/workflows/windows.yml)
 [![MIT license](https://img.shields.io/badge/license-MIT-3264de)](LICENSE)
-[**Get the Windows build**](https://github.com/aievolutionpl/Voice-control-agent/actions/workflows/windows.yml?query=branch%3Amain) · [Setup guide](WINDOWS.md) · [Connect an agent](#connect-an-agent-over-mcp) · [Privacy](SECURITY.md)
+[**Get the Windows build**](https://github.com/aievolutionpl/Voice-control-agent/actions/workflows/windows.yml?query=branch%3Amain) · [Windows setup](WINDOWS.md) · [macOS setup](#macos-setup) · [Connect an agent](#connect-an-agent-over-mcp) · [Privacy](SECURITY.md)
 
 # Voice-control-agent
 
 **One voice. Many agents. One desktop.**
 
-Talk through a task, ask a model to read a window, or trigger a Windows shortcut in a single step. You can preview the proposed input, ask for a second opinion and decide when the agent may use your mouse and keyboard.
+Talk to GPT-Live while you work. Say *Open File Explorer*, review Win+E and send it without leaving the call. For a longer request, turn your words into an editable task and preview the plan before giving the agent control.
 
-Windows 10 and 11 x64 · Portable preview · English interface · English and Polish shortcut recognition
+**0.4.0** · Windows 10 and 11 x64 · macOS 14+ from source · English interface · English and Polish Windows shortcuts
 
 ## Try it in a minute
 
 1. Sign in to GitHub, open the latest successful [Windows build on main](https://github.com/aievolutionpl/Voice-control-agent/actions/workflows/windows.yml?query=branch%3Amain) and download **Voice-control-agent-Windows-x64** under **Artifacts**.
 2. Extract the artifact and the ZIP inside. Open **Voice-control-agent.exe** with the `runtime` folder beside it. This preview is unsigned. Python is bundled.
-3. Select **Run demo**. The app captures one display locally and simulates a fixed task. It needs no account or network access.
-4. Open **Shortcuts**, choose **File Explorer** and click **Preview**. To actually send Win+E, choose **Run shortcut** and confirm.
+3. In **Start**, try **Preview Win+E**. It sends no keys and takes no screenshot. Choose **Next → Test microphone** for a four-second local level check. Both work without an account.
+4. Choose **Set up Talk** for speech or **Choose model** for desktop tasks. To see a simulated desktop task, select **Task → Demo offline → Run demo**. This example reads one display locally and never sends input.
 
 <p align="center">
-  <img src="assets/windows-demo.png" width="48%" alt="Task panel showing the completed offline demo">
-  <img src="assets/windows-shortcuts.png" width="48%" alt="Six quick actions with a File Explorer preview">
+  <img src="assets/windows-start.png" width="48%" alt="The Windows setup guide with an animated waveform and three steps">
+  <img src="assets/windows-live.png" width="48%" alt="Simulated GPT-Live conversation with captions and an explicit Win+E approval button">
 </p>
+
+*Windows setup and a simulated GPT-Live call. Choose Controls → Reduce motion to disable decorative animation.*
+
+## macOS setup
+
+With macOS 14 or later, Swift 6 Command Line Tools and Python 3.11+ or uv, run the following from a checkout. The installer builds the native menu bar client at `app/build/Freefall.app` and configures its local Python server.
+
+```sh
+scripts/install.sh --open
+```
+
+- **Set up voice only** starts the setup for GPT-Live 1.1. Grant microphone access and save your OpenAI API key in Keychain. Choose **Start conversation** in the menu bar. **Review draft** ends the conversation and copies the request into a dry-run task. This mode sends no screen images.
+- For screen control, choose **GPT Realtime 2.1**, **Realtime 2.1 Mini** or **Gemini 4 Live** under **Settings → Voice**. Start in **Dry-run**. These sessions share audio and screen images after confirmation. Review Screen Recording, Accessibility and Input Monitoring permissions before enabling input.
+- Use **Mute** to pause the mic or **Stop** to end the session. Double Esc needs Input Monitoring. The speed setting adjusts capture frequency on the next connection. Fast and Live skip the cursor animation before acting.
+
+The remaining examples use the Windows panel. The Windows and macOS clients have separate controls and storage.
 
 ## Connect your first model
 
@@ -59,10 +75,10 @@ The Windows client skips unchanged frames, briefly increases capture frequency a
 
 ### Quick actions and Jev
 
-**Shortcuts** supports Show desktop, Switch window, File Explorer, New tab, Find and Address bar. An exact request like *Open a new tab* also takes this path in **Task** with a connected provider. It needs no screenshot or planning request.
+**Shortcuts** gives you 12 actions for browser tabs, search, File Explorer, Task View and arranging windows. An exact request like *Open a new tab* also takes this path in **Task** with a connected provider. It needs no screenshot or planning request.
 
 - **Local rules** is the default. Exact matches and basic checks stay on the device.
-- **TypeSafe Jev** uses `TYPESAFE_API_KEY` or the Jev field in **Models**. Under **Shortcuts → Suggest**, an ambiguous request can be sent as text for a choice among the six shortcuts. Review the selection before running it. During vision tasks, Jev checks can receive screenshots.
+- **TypeSafe Jev** uses `TYPESAFE_API_KEY` or the Jev field in **Models**. Under **Shortcuts → Suggest**, an ambiguous request can be sent as text for a choice among the 12 shortcuts. Review the selection before running it. During vision tasks, Jev checks can receive screenshots.
 - **Agent model** asks your selected provider for structured decisions. It can add latency and cost.
 
 **Team plan** selects two roles from Research, Browser, Office and Developer. They review the task in parallel. A supervisor merges their suggestions. All three calls use the selected model and text only. The team has no screen access or input control. Try the offline sample in Demo mode.
@@ -70,17 +86,24 @@ The Windows client skips unchanged frames, briefly increases capture frequency a
 ## Talk and stay in control
 
 <p align="center">
-  <img src="assets/windows-talk.png" width="48%" alt="Talk panel with Realtime voice options and local transcription">
-  <img src="assets/windows-controls.png" width="48%" alt="Controls for capture quality, time, cost, consent and local history">
+  <img src="assets/windows-talk.png" width="48%" alt="Talk panel with GPT-Live, a microphone check and optional local transcription">
+  <img src="assets/windows-shortcuts.png" width="48%" alt="Twelve Windows shortcuts with a local preview">
 </p>
+
+Open **Talk**, pick a mode and choose **Start conversation**. Both OpenAI voice modes require an OpenAI API key and separate API billing even if you use a ChatGPT subscription for Codex.
 
 | Mode | How it works |
 | --- | --- |
 | **Dictate** | Speak once and edit the resulting task before starting. |
-| **Talk → OpenAI Realtime** | Have a continuous conversation, interrupt by speaking and choose a voice. Requires a separate OpenAI API key. Audio and transcription are billed through the API even if you have ChatGPT. |
+| **Talk → [GPT-Live 1.1](https://developers.openai.com/api/docs/guides/live/)** | Speak and listen at the same time. A separate vision model can describe a reviewed screenshot while you keep talking. Billed by session duration, including muted time. |
+| **Talk → [OpenAI Realtime](https://developers.openai.com/api/docs/guides/realtime/)** | Choose 2.1 or Mini. Interrupt by speaking. Use Natural, Fast or Patient turn detection. Audio and transcription use API billing. |
 | **Talk → Selected model** | Speak in turns with your chosen provider. Windows reads replies aloud. The microphone pauses during playback. Use OpenRouter transcription, an OpenAI API key or [local whisper.cpp](WINDOWS.md#local-transcription). |
 
-Select **Mini** to keep Dictate, Talk, Mute and Stop above your other windows. Conversations have no desktop access. Stop the conversation and select **Use proposed task** or **Use last request** to move a draft into **Task**.
+**Share screen…** previews a single image locally. Review it before clicking **Send once**. GPT-Live uses the vision provider from Models and receives a text description. Realtime receives the approved image directly. Each image analysis may incur a separate charge. Selecting a monitor never starts continuous sharing on Windows.
+
+<img src="assets/windows-mini.png" width="390" alt="Mini panel during a simulated call showing a caption and a shortcut to approve">
+
+**Mini** keeps captions and call controls above other windows. When a phrase matches a supported shortcut, review the exact keys and confirm before sending them. **End & review** stops the mic and opens an editable draft for longer tasks. In the focused panel, Ctrl+M toggles mute and Ctrl+Shift+Space toggles Mini.
 
 **Press Esc twice within one second to stop desktop actions.** During live control, moving the mouse or pressing a key also interrupts input outside confirmation dialogs. Enable **Ask before every pointer or keyboard action** for closer supervision. A display selection limits capture. Keyboard shortcuts can still affect any foreground window.
 
@@ -119,4 +142,4 @@ From the extracted directory, run the first two commands for diagnostics. The la
 
 Windows CI runs offline tests, builds the portable ZIP, exercises the extracted app with synthetic inputs and opens and closes the launcher. Tests use simulated providers and audio. You can also [benchmark local frame processing](scripts/bench_capture.py) with `python scripts/bench_capture.py` in an installed checkout.
 
-Voice-control-agent is a Windows-focused fork of [Freefall](https://github.com/walidboulanouar/freefall) by Walid Boulanouar and contributors, distributed under the [MIT license](LICENSE). The Python module and original Swift client retain the upstream name. See the [macOS guide](https://github.com/walidboulanouar/freefall/tree/dc2e9f4) for the original client.
+Voice-control-agent is a fork of [Freefall](https://github.com/walidboulanouar/freefall) by Walid Boulanouar and contributors, distributed under the [MIT license](LICENSE). The Python module and Swift bundle filename retain their upstream names for compatibility.

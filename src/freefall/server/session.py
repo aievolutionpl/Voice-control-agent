@@ -54,6 +54,7 @@ class Session:
         self.transcription = None
         self.display = 0
         self.live = None
+        self.live_pending = None
         # Set from session.create when the client limits itself to one app
         # (frames masked and cropped to its windows). The pointer lane needs
         # it: it must never see the whole display.
@@ -161,6 +162,10 @@ class Session:
         if not math.isfinite(ts) or ts < 0:
             raise ValueError('invalid timestamp')
         payload = msg[HEADER.size :]
+        if kind == 2 and self.live is None and self.live_connecting():
+            return  # never retain microphone data during sign-in for push-to-talk
+        if kind == 1 and self.live and getattr(self.live.backend, "voice_only", False):
+            return
         if kind == 2 and self.live is not None:
             if len(payload) % 2:
                 raise ValueError("invalid PCM16")
@@ -283,9 +288,20 @@ class Session:
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
             case "live.start":
-                await self.live_start(d.get("provider"))
+                if self.live is None and not self.live_connecting():
+                    # Keep receiving stop, consent changes and escape during authentication.
+                    self.live_pending = asyncio.create_task(self._start_from_client(d))
+                    await asyncio.sleep(0)
             case "live.stop":
                 await self.live_stop()
+            case "live.mute":
+                if type(d.get("muted")) is not bool:
+                    raise ValueError("invalid microphone state")
+                if self.live is not None:
+                    try:
+                        await self.live.set_muted(d["muted"])
+                    except Exception:
+                        await self.live_stop(error="Live disconnected while changing microphone settings.")
             case "ax.result":
                 self.resolve(d["query_id"], d)
             case "task.activate" | "task.dismiss" | "task.finish":
@@ -371,6 +387,8 @@ class Session:
         return b
 
     def idle(self):
+        if self.live and getattr(self.live.backend, "voice_only", False):
+            raise ValueError("stop the voice-only session and review the draft first")
         if self.stopping or self.job and not self.job.done():
             raise ValueError("busy, stop the active task first")
 
@@ -436,39 +454,72 @@ class Session:
         await self.label("Listening")
 
     # ------------------------------------------------------------- live mode
-    async def live_start(self, provider=None):
+    def live_connecting(self):
+        return self.live_pending is not None and not self.live_pending.done()
+
+    async def _start_from_client(self, data):
+        try:
+            await self.live_start(data.get("provider"), speak=data.get("speak") is True,
+                                  voice=data.get("voice") or "marin")
+        except ValueError:
+            pass  # live_start already sent a display-safe error
+
+    async def live_start(self, provider=None, *, speak=False, voice="marin"):
+        from ..config import split_spec
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
 
         if self.live is not None or self.guard_tripped():
             return
         cfg = self.cfg
-        backend = make_backend(provider or cfg.live_provider, cfg, silence_ms=cfg.live_silence_ms)
-        grounder = None
-        if cfg.grounder:
-            try:
-                grounder = ProviderGrounder(cfg.grounder, cfg)
-            except Exception:
-                grounder = None
-        ax = self.ax_query if "ax.query" in self.capabilities else None
-        decider = get_decider(cfg.decider, cfg)
-        resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider)
-        agent = LiveAgent(self, backend, resolver, decider)
+        spec = provider or cfg.live_provider
+        backend = None
+        self.audio.clear()
         try:
+            vendor, _ = split_spec(spec)
+            opts = {"silence_ms": cfg.live_silence_ms}
+            if vendor in {"openai", "openai-realtime", "realtime", "openai-live"}:
+                if voice not in ("marin", "cedar"):
+                    raise ValueError("invalid voice")
+                opts.update(speak=speak, voice=voice)
+            backend = make_backend(spec, cfg, **opts)
+            if getattr(backend, "voice_only", False):
+                agent = LiveAgent(self, backend, None, None)
+            else:
+                grounder = None
+                model = cfg.grounder
+                if model == "auto":
+                    model = "gemini-computer-use:gemini-3.5-flash-lite" if vendor in {"gemini", "gemini-live"} else ""
+                if model:
+                    grounder = ProviderGrounder(model, cfg)
+                ax = self.ax_query if "ax.query" in self.capabilities else None
+                decider = get_decider(cfg.decider, cfg)
+                resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider)
+                agent = LiveAgent(self, backend, resolver, decider)
             await agent.start()
+        except asyncio.CancelledError:
+            if backend:
+                await backend.close()
+            raise
         except Exception:
-            await backend.close()
-            await self.emit("live.state", on=False, provider=backend.name, error="cannot start the live session")
-            raise ValueError("live session failed to start")
+            if backend:
+                await backend.close()
+            await self.emit("live.state", on=False, error="Cannot start Live. Check the API key, model and connection.")
+            raise ValueError("live session failed to start") from None
         self.live = agent
         self.audio.clear()
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
         await self.label("Listening")
 
-    async def live_stop(self):
+    async def live_stop(self, *, error=None):
+        connecting = self.live_connecting() and self.live_pending is not asyncio.current_task()
+        if connecting:
+            self.live_pending.cancel()
+            await asyncio.gather(self.live_pending, return_exceptions=True)
         agent, self.live = self.live, None
         if agent is not None:
             await agent.close()
-            await self.emit("live.state", on=False, provider=agent.backend.name)
+        if agent is not None or connecting:
+            await self.emit("live.state", on=False, provider=agent.backend.name if agent else None, error=error)
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when
@@ -499,8 +550,10 @@ class Session:
         await self.live_stop()
         await self.stop(False)
 
-    async def live_act(self, lines):
+    async def live_act(self, lines, *, context="Direct commands"):
         """Live tool `act`: the same path as MCP act (safety gate, modes)."""
+        if self.live is None or getattr(self.live.backend, "voice_only", False) or self.guard_tripped():
+            return ["denied: screen control unavailable"]
         if self.job and not self.job.done():
             return ["busy: a delegated task is running (task stop to cancel it)"]
         self.validate_mode(self.mode)
@@ -508,7 +561,7 @@ class Session:
             return ["denied: " + DryRunOnly.MESSAGE]
         await self.fresh()
         try:
-            return await self.brain().raw(lines)
+            return await self.brain().raw(lines, context=context)
         finally:
             await self.label("Listening")
 
@@ -541,6 +594,8 @@ class Session:
             self.telemetry.close()
 
     async def call(self, op, **args):
+        if self.live and getattr(self.live.backend, "voice_only", False) and op in {"observe", "decide"}:
+            raise ValueError("no screen access during a voice-only session")
         if self.local and op == "run_task":
             self.validate_mode(args.get("mode") or self.mode)
         if (

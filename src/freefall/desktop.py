@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+from dataclasses import replace
 from pathlib import Path
 from tkinter import messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
@@ -12,6 +13,8 @@ from tkinter.scrolledtext import ScrolledText
 from PIL import Image, ImageTk
 
 from .audio.conversation import MODELS as REALTIME_MODELS, VOICES
+from .audio.gpt_live import MODEL as GPT_LIVE, VOICES as LIVE_VOICES
+from .call_controls import CHAT, CallControls
 from .cli import _vendor_has_key
 from .config import split_spec
 from .connections import DECIDERS, DesktopConfig
@@ -20,11 +23,13 @@ from .preferences import Preferences, clear_history, load_preferences, recent_ta
 from .quick_actions import ACTIONS, exact_action
 from .routing import PRESETS, PROFILES, PROVIDERS, apply_profile, select_model
 from .safety import KillSwitch
+from .signal_view import Signal
 
 INK, BLUE, MUTED, BG, LINE = "#132544", "#2256cc", "#485c79", "#f4f7fc", "#c5d1e5"
 DARK, CYAN, RED = "#10213b", "#60ebdd", "#ae2342"
 DEMO = "Move the pointer, click and type a greeting in a simulation."
-TABS = ("Task", "Shortcuts", "Talk", "Models", "Controls")
+TABS = ("Start", "Talk", "Task", "Shortcuts", "Models", "Controls")
+MODES = {"GPT-Live": "gpt_live", "OpenAI Realtime": "realtime", "Selected model": "turn"}
 
 
 def label(parent, text="", *, mini=False, **kw):
@@ -64,7 +69,7 @@ def style_window(root):
     style.configure("TEntry", padding=6, bordercolor=LINE)
     style.configure("TCombobox", padding=6, bordercolor=LINE)
     style.map("TCombobox", fieldbackground=[("readonly", "white")])
-    style.configure("TButton", background="#e1e9f6", padding=(11, 8), borderwidth=0)
+    style.configure("TButton", background="#e1e9f6", padding=(11, 8), borderwidth=0, width=-8)
     style.map("TButton", background=[("active", "#d4e1f8")])
     for name, bg, active, fg in (("Primary.", BLUE, "#1741ac", "white"), ("Alert.", RED, "#8f1a36", "white"),
                                  ("Tile.", "white", "#dfedff", INK)):
@@ -73,11 +78,19 @@ def style_window(root):
                   foreground=[("disabled", "#616f87")])
     style.configure("TCheckbutton", padding=4)
     style.map("TCheckbutton", background=[("active", "#e8effb")])
+    style.configure("Heading.TLabel", font=("Segoe UI", 15, "bold"))
+    style.configure("Card.TLabel", background="white", padding=10, foreground=INK)
 
 
 class Desktop:
     def __init__(self, root: tk.Tk):
         self.root = root
+        self.calls = CallControls(self)
+        self.level = 0
+        self.started = None
+        self.pending_draft = ""
+        self.last_visual = 0
+        self.guide_step = 0
         root.title("Voice-control-agent  •  Windows")
         root.protocol("WM_DELETE_WINDOW", self.close)
         style_window(root)
@@ -108,6 +121,11 @@ class Desktop:
         self.history = tk.BooleanVar(value=p.remember_history)
         self.local_stt = tk.BooleanVar(value=p.local_stt)
         self.voice = tk.StringVar(value=p.voice)
+        self.live_voice = tk.StringVar(value=p.live_voice)
+        self.pace = tk.StringVar(value=p.pace)
+        self.reduce = tk.BooleanVar(value=p.reduced_motion)
+        self.caption = tk.StringVar(value="Live captions appear here during a call.")
+        self.elapsed = tk.StringVar()
         self.rt_model = tk.StringVar(value=p.realtime_model)
         self.voice_mode = tk.StringVar(value=p.voice_mode)
         self.budget = tk.StringVar(value="0")
@@ -123,6 +141,7 @@ class Desktop:
         self.pages = {name: ttk.Frame(self.body) for name in TABS}
         for pane in self.pages.values():
             pane.grid(row=0, column=0, sticky="nsew")
+        self._guide()
         self._task()
         self._shortcuts()
         self._talk()
@@ -131,12 +150,17 @@ class Desktop:
         self._activity()
         self._mini()
         self.screens.current(min(p.display, len(self.screens["values"]) - 1))
-        self.show("Task")
+        self.show("Task" if p.guide_done else "Start")
         self.select(initial=True)
         self.pick_shortcut("explorer")
         self.root.attributes("-topmost", self.pin.get())
-        self.append("Start with Run demo or connect a provider in Models.\n")
-        self.root.after(50, self.poll)
+        for number, name in enumerate(TABS, 1):
+            root.bind(f"<Control-Key-{number}>", lambda _, page=name: self.open_page(page))
+        root.bind("<Control-m>", lambda _: self.mute.invoke())
+        root.bind("<Control-Shift-space>", lambda _: self.toggle_mini())
+        root.bind("<Escape>", self.stop_audio)
+        self.append("Ready. Try a shortcut or choose a voice connection in Talk.\n")
+        self.root.after(30, self.poll)
 
     def _header(self):
         header = self.header = tk.Frame(self.root, bg=DARK, padx=16, pady=10)
@@ -159,6 +183,74 @@ class Desktop:
             tab.pack(side="left", expand=True, fill="x")
             self.tabs[name] = tab
 
+    def _guide(self):
+        page = self.pages["Start"]
+        self.hero = Signal(page, height=108, welcome=True)
+        self.hero.pack(fill="x", padx=(0, 8), pady=(9, 12))
+        steps = row(page, 0)
+        self.steps = []
+        for i, title in enumerate(("Try a shortcut", "Check sound", "Connect")):
+            b = button(steps, f"0{i+1}    {title}", lambda i=i: self.guide(i))
+            b.grid(row=0, column=i, sticky="ew", padx=(0, 8))
+            steps.columnconfigure(i, weight=1, uniform="step")
+            self.steps.append(b)
+        self.guide_title = ttk.Label(page, style="Heading.TLabel")
+        self.guide_title.pack(anchor="w", pady=(15, 4))
+        self.guide_text = label(page, wraplength=514, justify="left")
+        self.guide_text.pack(anchor="w")
+        actions = row(page, 10)
+        self.guide_action = button(actions, "", self.try_step, "Primary.")
+        self.guide_action.pack(side="left")
+        self.guide_next = button(actions, "Next", lambda: self.guide(self.guide_step + 1))
+        self.guide_next.pack(side="left", padx=7)
+        self.guide_skip = button(actions, "Skip setup", lambda: self.finish_guide("Task"))
+        self.guide_skip.pack(side="right", padx=(0, 8))
+        self.guide_tip = ttk.Label(page, style="Card.TLabel", wraplength=500)
+        self.guide_tip.pack(fill="x", padx=(0, 8), pady=3)
+        self.guide(0)
+
+    def guide(self, step):
+        if step >= 3:
+            self.finish_guide("Models")
+            return
+        self.guide_step = step
+        for i, tile in enumerate(self.steps):
+            tile.configure(style="Primary.TButton" if step == i else "Tile.TButton")
+        title, detail, action = [
+            ("Open File Explorer", "Try a local preview of Win+E. No keys are sent, no screenshot is taken "
+             "and you do not need an account.", "Preview Win+E"),
+            ("Check your microphone", "Speak for four seconds. This local test shows the input level. "
+             "It never saves or uploads your audio.", "Test microphone"),
+            ("Choose how to start", "Open Talk to connect GPT-Live with an OpenAI API key, or Models to choose "
+             "a desktop agent. You approve each live task. Press Esc twice to stop desktop input.", "Set up Talk"),
+        ][step]
+        self.guide_title.configure(text=title)
+        self.guide_text.configure(text=detail)
+        self.guide_tip.configure(text=[
+            "Try saying “Open File Explorer” in Talk, then approve Win+E during the call.",
+            "Ctrl+M toggles mute during calls. Press Esc twice to end a call with this panel focused.",
+            "Ctrl+1 through Ctrl+6 switch tabs. Ctrl+Shift+Space toggles the mini panel.",
+        ][step])
+        self.guide_action.configure(text=action)
+        self.guide_next.configure(text="Choose model" if step == 2 else "Next   ›")
+
+    def try_step(self):
+        if self.guide_step == 0:
+            self.pick_shortcut("explorer")
+            self.start("shortcut")
+        elif self.guide_step == 1:
+            self.start("mic_check")
+        else:
+            self.finish_guide("Talk")
+
+    def finish_guide(self, destination):
+        self.prefs = replace(self.prefs, guide_done=True)
+        try:
+            save_preferences(self.prefs)
+        except OSError:
+            self.append("Could not save setup progress. You can still use all tabs.\n")
+        self.show(destination)
+
     def _task(self):
         page = self.pages["Task"]
         r = row(page)
@@ -172,7 +264,7 @@ class Desktop:
         self.recent = combo(r, tk.StringVar(), [], 21)
         self.recent.bind("<<ComboboxSelected>>", lambda _: self.set_task(self.recent.get()))
         self.load_history()
-        self.task = tk.Text(page, height=3, width=49, font=("Segoe UI", 12), wrap="word", padx=12, pady=8,
+        self.task = tk.Text(page, height=3, width=54, font=("Segoe UI", 12), wrap="word", padx=12, pady=8,
                             relief="flat", highlightthickness=1, highlightbackground=LINE, foreground=INK,
                             highlightcolor=BLUE, undo=True)
         self.task.pack(fill="both", expand=True, padx=(0, 8), pady=(2, 5))
@@ -194,8 +286,8 @@ class Desktop:
         self.tiles = {}
         for i, (key, action) in enumerate(ACTIONS.items()):
             b = button(tiles, f"{action.label}\n{action.shortcut}", lambda k=key: self.pick_shortcut(k), "Tile.")
-            b.grid(row=i // 3, column=i % 3, sticky="ew", padx=(0, 8), pady=4)
-            tiles.columnconfigure(i % 3, weight=1, uniform="actions")
+            b.grid(row=i // 4, column=i % 4, sticky="ew", padx=(0, 8), pady=4)
+            tiles.columnconfigure(i % 4, weight=1, uniform="actions")
             self.tiles[key] = b
         r = row(page)
         self.request = ttk.Entry(r)
@@ -211,25 +303,42 @@ class Desktop:
 
     def _talk(self):
         page = self.pages["Talk"]
-        r = row(page)
-        self.mode_choice = field(r, "Conversation", self.voice_mode, ["OpenAI Realtime", "Selected model"], 17)
+        self.wave = Signal(page, 76)
+        self.wave.pack(fill="x", padx=(0, 8), pady=(6, 3))
+        r = row(page, 4)
+        self.mode_choice = field(r, "Conversation", self.voice_mode, MODES, 17)
         self.mode_choice.bind("<<ComboboxSelected>>", lambda _: self.refresh())
-        self.rt_widget = field(r, "Realtime model", self.rt_model, REALTIME_MODELS, 21)
-        self.voice_widget = field(r, "Voice", self.voice, VOICES, 10)
-        self.voice_field = field(row(page), "", self.voice_key, secret=True)
+        self.voice_widget = field(r, "Voice", self.voice, VOICES, 12)
+        self.voice_display = field(r, "Share display", self.display, self.screens["values"], 16)
+        self.rt_row = row(page, 4)
+        self.rt_widget = field(self.rt_row, "Realtime model", self.rt_model, REALTIME_MODELS, 24)
+        self.pace_box = field(self.rt_row, "Turn detection", self.pace, ("Natural", "Fast", "Patient"), 16)
+        self.voice_row = row(page, 4)
+        self.voice_field = field(self.voice_row, "", self.voice_key, secret=True)
         self.voice_label = self.voice_field.master.winfo_children()[0]
+        self.test_mic = button(self.voice_row, "Test mic", lambda: self.start("mic_check"))
+        self.test_mic.pack(side="right", anchor="s", padx=(0, 8))
         self.whisper = ttk.Checkbutton(page, text="Use local whisper.cpp for dictation and selected-model chat",
                                        variable=self.local_stt, command=self.refresh)
-        self.whisper.pack(anchor="w", pady=5)
+        self.whisper.pack(anchor="w", pady=2)
         self.audio_info = label(page, mini=True, wraplength=520)
-        self.audio_info.pack(anchor="w", pady=6)
-        r = row(page, 10)
+        self.audio_info.pack(anchor="w", pady=3)
+        self.captions = ttk.Label(page, textvariable=self.caption, style="Card.TLabel",
+                                  wraplength=514, anchor="w", justify="left")
+        self.call_row = r = row(page, 7)
         self.call = button(r, "Start conversation", lambda: self.start(self.chat_kind()), "Primary.")
         self.call.pack(side="left")
         self.mute = button(r, "Mute", self.toggle_mute)
-        self.mute.pack(side="left", padx=8)
+        self.mute.pack(side="left", padx=5)
+        self.share_screen = button(r, "Share screen…", self.calls.snapshot)
+        self.share_screen.pack(side="left")
         self.draft = button(r, "Use last request", self.use_phrase)
         self.draft.pack(side="right", padx=(0, 8))
+        self.send_key = button(page, "", self.calls.shortcut, "Primary.")
+        self.voice_options = row(page, 1)
+        self.talk_save = button(self.voice_options, "Save settings", self.save)
+        self.talk_save.pack(side="left")
+        self.link_openai = button(self.voice_options, "Use OpenAI for screen tasks", self.link_vision)
 
     def _models(self):
         page = self.pages["Models"]
@@ -276,6 +385,7 @@ class Desktop:
         for title, var in (("Ask before every pointer or keyboard action", self.confirm),
                            ("Use native Windows control positions when available", self.hints),
                            ("Keep this panel on top", self.pin),
+                           ("Reduce motion", self.reduce),
                            ("Remember up to 12 recent tasks on this PC", self.history)):
             ttk.Checkbutton(page, text=title, variable=var,
                             command=self.apply_pin if var is self.pin else None).pack(anchor="w")
@@ -288,10 +398,11 @@ class Desktop:
         self.footer.pack(fill="x")
         r = row(self.footer)
         label(r, "Activity", font=("Segoe UI", 10, "bold")).pack(side="left")
+        label(r, textvariable=self.elapsed, mini=True, foreground=BLUE).pack(side="left", padx=10)
         self.cancel = button(r, "Stop", self.cancel_task, "Alert.")
         self.cancel.pack(side="right")
         label(r, "Esc twice stops desktop actions", mini=True).pack(side="right", padx=10)
-        self.log = ScrolledText(self.footer, font=("Consolas", 9), width=60, height=6, wrap="word", relief="flat",
+        self.log = ScrolledText(self.footer, font=("Consolas", 9), width=61, height=5, wrap="word", relief="flat",
                                 padx=10, pady=9, bg=DARK, fg="#dbeaff", state="disabled")
         self.log.pack(fill="both", expand=True)
         for role, color in {"Browser": "#80d2ff", "Office": "#63efb3", "Research": "#cfaeff",
@@ -301,7 +412,10 @@ class Desktop:
 
     def _mini(self):
         self.bar = ttk.Frame(self.root, padding=12)
-        label(self.bar, textvariable=self.route_text, mini=True, wraplength=430).pack(anchor="w")
+        self.mini_wave = Signal(self.bar, height=58, small=True)
+        self.mini_wave.pack(fill="x")
+        self.mini_note = label(self.bar, textvariable=self.route_text, mini=True, wraplength=405)
+        self.mini_note.pack(anchor="w", pady=(6, 0))
         r = row(self.bar)
         self.mini_dictate = button(r, "Dictate", lambda: self.start("dictate"))
         self.mini_dictate.pack(side="left")
@@ -311,6 +425,7 @@ class Desktop:
         self.mini_mute.pack(side="left")
         self.mini_stop = button(r, "Stop", self.cancel_task, "Alert.")
         self.mini_stop.pack(side="right")
+        self.mini_key = button(self.bar, "", self.calls.shortcut, "Primary.")
 
     @staticmethod
     def screen_names():
@@ -324,10 +439,31 @@ class Desktop:
         return result
 
     def show(self, name):
+        if name != self.page:
+            self.live.set(False)
+            self.update_mode()
         self.page = name
         for tab, b in self.tabs.items():
             b.configure(fg=BLUE if name == tab else MUTED, bg="#e4eeff" if name == tab else "white")
         self.pages[name].tkraise()
+        self.last_visual = 0
+
+    def open_page(self, page):
+        if self.compact:
+            self.toggle_mini()
+        self.show(page)
+
+    def stop_audio(self, event):
+        if self.job and self.job.kind in (*CHAT, "dictate", "mic_check") and self.stop.on_escape(time.monotonic()):
+            self.cancel_task()
+
+    def link_vision(self):
+        if self.stop or self.provider() != "fake":
+            return
+        self.vendor.set("OpenAI")
+        self.select()
+        self.key.set(self.voice_key.get())
+        self.append("OpenAI selected for voice and screen tasks. Review the model under Models.\n")
 
     def toggle_mini(self):
         self.compact = not self.compact
@@ -341,6 +477,7 @@ class Desktop:
             self.body.pack(fill="both", expand=True)
             self.footer.pack(fill="x")
         self.fold.configure(text="Expand" if self.compact else "Mini")
+        self.last_visual = 0
         self.root.geometry("")
         self.apply_pin()
 
@@ -368,6 +505,8 @@ class Desktop:
             return
         p = Preferences(provider=self.vendor.get(), model=self.model.get().strip(), profile=self.profile.get(),
                         decider=DECIDERS[self.decision.get()], display=self.screens.current(),
+                        guide_done=True, reduced_motion=self.reduce.get(), pace=self.pace.get(),
+                        live_voice=self.live_voice.get(),
                         voice=self.voice.get(), realtime_model=self.rt_model.get(), hints=self.hints.get(),
                         voice_mode=self.voice_mode.get(), local_stt=self.local_stt.get(),
                         confirm_every=self.confirm.get(), always_on_top=self.pin.get(),
@@ -425,7 +564,7 @@ class Desktop:
         self.update_mode()
 
     def chat_kind(self):
-        return "realtime" if self.voice_mode.get() == "OpenAI Realtime" else "turn"
+        return MODES[self.voice_mode.get()]
 
     def update_mode(self):
         vendor = self.provider()
@@ -483,15 +622,43 @@ class Desktop:
         self.model_note.configure(text=note)
         self.suggest_note.configure(text="Jev can suggest a shortcut from this text. Review it before running."
                                    if jev else "Matches short English or Polish requests locally. Enable Jev in Models for suggestions.")
-        self.voice_label.configure(text=(
-            "OpenAI voice key  ·  uses the OpenAI key from Models or OPENAI_API_KEY"
-            if vendor == "openai" else "OpenAI voice key  ·  optional if set in the environment"
-        ))
-        self.audio_info.configure(text=(
-            "Realtime uses an OpenAI API key and bills audio and transcription separately. You can interrupt by speaking."
-            if self.chat_kind() == "realtime" else
-            "Your model replies through Windows speech. The microphone pauses during playback. Select a provider in Models."
-        ) + " No screen access or automatic actions. Use headphones.")
+        self.voice_field.configure(textvariable=self.key if vendor == "openai" else self.voice_key)
+        self.voice_label.configure(text="OpenAI API key  ·  shared with Models" if vendor == "openai"
+                                   else "OpenAI voice API key  ·  separate from ChatGPT")
+        active_chat = busy and self.job.kind in CHAT
+        kind = self.chat_kind()
+        if not active_chat:
+            self.voice_row.pack(before=self.audio_info, fill="x", pady=4)
+        if kind == "realtime" and not active_chat:
+            self.rt_row.pack(before=self.voice_row, fill="x", pady=4)
+        else:
+            self.rt_row.pack_forget()
+        if kind == "gpt_live":
+            self.voice_widget.configure(values=LIVE_VOICES, textvariable=self.live_voice)
+            info = "GPT-Live 1.1 listens while speaking. OpenAI bills by duration. "
+            info += ("Choose a vision provider in Models for optional screen sharing." if demo else
+                     "Only a reviewed image goes to your vision provider. GPT-Live receives a description.")
+        elif kind == "realtime":
+            self.voice_widget.configure(values=VOICES, textvariable=self.voice)
+            info = "OpenAI bills audio and transcription. Optional screen sharing sends one reviewed image to OpenAI."
+        else:
+            self.voice_widget.configure(values=("Windows",), textvariable="")
+            self.voice_widget.set("Windows")
+            info = "Windows reads replies aloud. The mic pauses during playback. Choose your provider in Models."
+        self.audio_info.configure(text=info)
+        self.voice_options.pack_forget()
+        self.link_openai.pack_forget()
+        if active_chat:
+            self.voice_row.pack_forget()
+            self.whisper.pack_forget()
+            self.captions.pack(before=self.call_row, fill="x", padx=(0, 8), pady=5)
+        else:
+            self.captions.pack_forget()
+            self.whisper.pack(before=self.audio_info, anchor="w", pady=2)
+            self.voice_options.pack(fill="x", pady=1)
+            if demo and kind == "gpt_live":
+                self.link_openai.pack(side="left", padx=6)
+        self.mini_note.configure(textvariable=self.caption if active_chat else self.route_text)
         self.mic.configure(text="Dictate locally" if self.local_stt.get() else "Dictate")
         self.update_mode()
         # Freeze the current configuration during a job. Navigation and Stop remain available.
@@ -513,18 +680,33 @@ class Desktop:
             if demo:
                 for w in (self.task, self.control, self.deciders, self.probe, self.mic, self.mini_dictate):
                     w.configure(state="disabled")
-            if vendor == "openai":
-                self.voice_field.configure(state="disabled")
-            if self.chat_kind() == "turn":
-                for w in (self.voice_widget, self.rt_widget):
+            if kind == "turn":
+                for w in (self.voice_widget, self.voice_display):
                     w.configure(state="disabled")
-        self.draft.configure(text="Use proposed task" if self.last_proposal else "Use last request",
-                             state="normal" if (self.last_proposal or self.last_phrase) and not busy else "disabled")
+        self.share_screen.configure(state="normal" if active_chat and not self.calls.active
+                                    and not self.stop.stopped and (kind == "realtime" or
+                                    (kind == "gpt_live" and not demo)) else "disabled")
+        self.update_request()
         for w in (self.cancel, self.mini_stop):
             w.configure(state="normal" if busy else "disabled")
         for w in (self.mute, self.mini_mute):
             w.configure(text="Unmute" if self.muted.is_set() else "Mute",
-                        state="normal" if busy and self.job.kind in ("turn", "realtime") else "disabled")
+                        state="normal" if active_chat and not self.stop.stopped else "disabled")
+
+    def update_request(self):
+        phrase = self.last_proposal or self.last_phrase
+        chat = self.job and self.job.kind in CHAT and not self.stop.stopped
+        available = phrase and not self.calls.active and (not self.stop or chat)
+        name = "End & review" if chat else "Use proposed task" if self.last_proposal else "Use last request"
+        self.draft.configure(text=name, state="normal" if available else "disabled")
+        key = exact_action(phrase) if available and chat else None
+        for widget in (self.send_key, self.mini_key):
+            if key:
+                action = ACTIONS[key]
+                widget.configure(text=f"{action.label}   ·   Send {action.shortcut}", state="normal")
+                widget.pack(fill="x", padx=(0, 8), pady=3)
+            else:
+                widget.pack_forget()
 
     def pick_shortcut(self, key):
         self.shortcut_id = key
@@ -544,8 +726,15 @@ class Desktop:
 
     def use_phrase(self):
         draft = self.last_proposal or self.last_phrase
+        if draft and self.job and self.job.kind in CHAT and not self.calls.active:
+            self.pending_draft = draft
+            self.cancel_task()
+            return
         if draft and not self.stop:
-            if self.provider() == "fake":
+            if self.provider() == "fake" and exact_action(draft):
+                self.pick_shortcut(exact_action(draft))
+                self.show("Shortcuts")
+            elif self.provider() == "fake":
                 self.previous_task = draft
                 self.show("Models")
                 self.append("Choose a provider to load your voice draft.\n")
@@ -579,7 +768,7 @@ class Desktop:
         if kind == "turn" and vendor == "fake":
             raise ValueError("Choose a provider in Models before starting selected-model chat.")
         endpoint = ""
-        if vendor == "openai-compatible" and kind in ("run", "team", "probe", "turn"):
+        if vendor == "openai-compatible" and kind in ("run", "team", "probe", "turn", "vision"):
             endpoint = self.endpoint.get().strip()
             if not endpoint:
                 raise ValueError("Enter the base URL in Models.")
@@ -589,8 +778,8 @@ class Desktop:
         for name, value in self.limits().items():
             setattr(cfg, name, value)
         cfg.windows_hints, cfg.confirm_every = self.hints.get(), self.confirm.get()
-        if kind in ("run", "probe", "turn", "team"):
-            route = apply_profile(cfg, "" if kind == "turn" else text, self.profile.get(),
+        if kind in ("run", "probe", "turn", "team", "vision"):
+            route = apply_profile(cfg, "" if kind in ("turn", "vision") else text, self.profile.get(),
                                   self.router_models if vendor == "openrouter" else None)
             if not route.model or not _vendor_has_key(cfg, cfg.provider):
                 raise ValueError("Check your model and provider key in Models.")
@@ -602,11 +791,12 @@ class Desktop:
             cfg.stt = "whisper:local"
         if kind in ("dictate", "turn") and cfg.stt != "whisper:local" and not _vendor_has_key(cfg, cfg.stt):
             raise ValueError("Set the transcription provider key in Models or Talk, or use local whisper.cpp.")
-        if kind == "realtime" and not cfg.api_key("openai"):
-            tab = "Models" if vendor == "openai" else "Talk"
-            raise ValueError(f"OpenAI Realtime needs an OpenAI API key. Use {tab} or OPENAI_API_KEY.")
+        if kind in ("gpt_live", "realtime") and not cfg.api_key("openai"):
+            raise ValueError(f"{self.voice_mode.get()} needs an OpenAI API key. Use Talk or OPENAI_API_KEY.")
+        if kind == "gpt_live":
+            return Job(kind, cfg, voice=self.live_voice.get(), model=GPT_LIVE)
         return Job(kind, cfg, "demo" if kind == "run" and vendor == "fake" else text, live,
-                   self.voice.get(), self.rt_model.get())
+                   self.voice.get(), self.rt_model.get(), pace=self.pace.get())
 
     @staticmethod
     def consent(job):
@@ -623,6 +813,9 @@ class Desktop:
             prompt = f"Use the microphone with {cfg.stt} and send transcripts to {cfg.provider} until Stop?"
         elif job.kind == "realtime":
             prompt = f"Stream your microphone to OpenAI {job.model} until Stop? Audio and transcription are billed separately."
+        elif job.kind == "gpt_live":
+            prompt = (f"Stream your microphone to OpenAI {job.model} until Stop? This API is billed by session "
+                      "duration, including muted time. Sharing a screenshot or sending input requires a separate click.")
         elif job.kind == "probe":
             prompt = f"Send a generated color sample to {cfg.provider}? This checks vision without reading your screen."
         elif job.kind == "team" and cfg.provider != "fake:demo":
@@ -642,8 +835,14 @@ class Desktop:
         self.job = job
         self.stop = KillSwitch()
         self.muted.clear()
+        self.started = time.monotonic()
+        self.elapsed.set("0:00")
+        self.level = 0
+        if kind in CHAT:
+            self.last_phrase = self.last_proposal = self.pending_draft = ""
+            self.caption.set("Connecting…")
         self.live.set(False)
-        self.status.set("Listening" if kind == "dictate" else "Running" if job.live else "Working")
+        self.status.set("Listening" if kind in ("dictate", "mic_check") else "Running" if job.live else "Working")
         self.refresh()
         self.log.configure(state="normal")
         self.log.delete("1.0", "end")
@@ -656,8 +855,6 @@ class Desktop:
                 self.load_history()
             except OSError:
                 self.append("Could not save task history.\n")
-        if kind in ("realtime", "turn"):
-            self.last_phrase = self.last_proposal = ""
         worker = threading.Thread(target=job.worker, args=(self.output, self.stop, self.muted), daemon=True)
         if job.live or (job.kind == "run" and job.cfg.provider != "fake:demo"):
             self.root.iconify()
@@ -679,19 +876,81 @@ class Desktop:
         self.log.see("end")
         self.log.configure(state="disabled")
 
+    def animate(self):
+        now = time.monotonic()
+        if self.started is not None:
+            seconds = int(now - self.started)
+            elapsed = f"{seconds // 60}:{seconds % 60:02d}"
+            if self.elapsed.get() != elapsed:
+                self.elapsed.set(elapsed)
+        if now - self.last_visual < .05 or (not self.compact and self.page not in ("Start", "Talk")):
+            return
+        self.last_visual = now
+        if not self.root.winfo_viewable():
+            return
+        status = self.status.get()
+        testing = self.job and self.job.kind == "mic_check"
+        chat = self.job and self.job.kind in CHAT
+        title = status if chat or testing else "Ready to talk"
+        detail = {"gpt_live": "GPT-Live 1.1", "turn": self.vendor.get(), "realtime": self.rt_model.get()}[self.chat_kind()]
+        if testing:
+            detail = f"Local mic check   ·   {self.level}%"
+        elif chat:
+            detail += "   ·   " + self.elapsed.get()
+        if self.compact:
+            target = self.mini_wave
+        elif self.page == "Start" and not testing:
+            self.hero.update_signal("Your voice, your PC", "WINDOWS    /    QUICK START", 0, not self.reduce.get())
+            return
+        else:
+            target = self.hero if self.page == "Start" else self.wave
+        target.welcome = False if testing else target is self.hero
+        target.update_signal(title, detail, 0 if self.muted.is_set() else self.level,
+                             not self.reduce.get(), status == "Speaking")
+
     def poll(self):
-        while not self.output.events.empty():
+        # Bound UI work per tick even when a transport flushes many deltas.
+        for _ in range(100):
+            if self.output.events.empty():
+                break
             kind, value = self.output.events.get()
             if kind == "end":
+                if self.stop:
+                    self.stop.trigger("Session ended")
+                self.calls.reset()
+                self.started = None
+                self.level = 0
+                self.hero.welcome = True
                 self.stop = self.job = None
                 if self.closing:
                     self.root.destroy()
                     return
                 self.status.set(value)
+                if self.elapsed.get() == "0:00":
+                    self.elapsed.set("")
                 self.refresh()
                 self.root.deiconify()
+                if self.pending_draft:
+                    self.last_phrase, self.last_proposal = self.pending_draft, ""
+                    self.pending_draft = ""
+                    self.use_phrase()
+            elif kind in ("snapshot", "side_done"):
+                self.calls.receive(kind, *value)
+            elif kind == "level":
+                self.level = int(value)
+            elif kind == "caption":
+                self.caption.set(value[-126:] or "Listening…")
+            elif kind == "shared":
+                self.append(value + "\n")
+            elif kind == "new_turn":
+                self.last_proposal = self.last_phrase = ""
+                self.caption.set("Listening…")
+                self.update_request()
             elif kind == "state":
-                self.status.set("Muted" if self.muted.is_set() else value)
+                if self.stop and not self.stop.stopped:
+                    self.status.set("Muted" if self.muted.is_set() else value)
+                    if value == "Listening" and self.caption.get() == "Connecting…":
+                        self.caption.set("Listening…")
             elif kind == "models":
                 self.router_models = value
                 if self.model.get().removeprefix("openrouter:") not in value:
@@ -710,15 +969,23 @@ class Desktop:
                 if kind == "proposal":
                     self.last_proposal = value
                 elif kind == "user":
+                    if self.job and self.job.kind == "turn":
+                        self.last_proposal = ""
                     self.last_phrase = value
+                if kind in ("proposal", "user", "assistant"):
+                    self.caption.set(" ".join(value.split())[-126:])
+                    self.update_request()
                 self.append(kind.title() + "   ", kind)
                 self.append(value + "\n")
-        self.root.after(50, self.poll)
+        self.animate()
+        self.root.after(28 if self.stop else 66 if self.page == "Start" and not self.reduce.get() else 110, self.poll)
 
     def cancel_task(self):
         if self.stop:
             self.stop.trigger("Stop")
             self.status.set("Stopping")
+            self.calls.reset()
+            self.refresh()
 
     def close(self):
         if self.stop:

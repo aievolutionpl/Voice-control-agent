@@ -29,7 +29,7 @@ enum Shots {
             w.contentView = host
         case "onboarding-sayhi":
             w = AppWindows.make("onboarding", state: state)
-            w.contentViewController = NSHostingController(rootView: OnboardingView(state: state, page: .sayHi, replied: true))
+            w.contentViewController = NSHostingController(rootView: OnboardingView(state: state, page: .sayHi))
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
         case "onboarding-model", "onboarding-try":

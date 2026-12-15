@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import sys
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -55,6 +56,34 @@ ACTIONS = {
         "focus address bar", "focus the address bar", "select the address bar",
         "pasek adresu", "przejdź do paska adresu", "zaznacz pasek adresu",
     )),
+    "next_tab": QuickAction("Next tab", "press ctrl+tab", (
+        "go to the next tab", "go to next tab", "switch to the next tab", "switch to next tab",
+        "następna karta", "kolejna karta", "przejdź do następnej karty", "przejdź na następną kartę",
+        "przełącz na następną kartę",
+    )),
+    "prev_tab": QuickAction("Previous tab", "press ctrl+shift+tab", (
+        "go to the previous tab", "go to previous tab", "switch to the previous tab", "switch to previous tab",
+        "poprzednia karta", "przejdź do poprzedniej karty", "przejdź na poprzednią kartę",
+        "przełącz na poprzednią kartę",
+    )),
+    "task_view": QuickAction("Task View", "press win+tab", (
+        "open task view", "show task view", "show all windows",
+        "widok zadań", "otwórz widok zadań", "pokaż widok zadań", "pokaż wszystkie okna",
+    )),
+    "snap_left": QuickAction("Snap left", "press win+left", (
+        "snap window left", "snap the window left", "snap the window to the left", "snap this window left",
+        "przyciągnij okno do lewej", "przypnij okno do lewej", "przenieś okno na lewą połowę ekranu",
+        "przyciągnij okno w lewo",
+    )),
+    "snap_right": QuickAction("Snap right", "press win+right", (
+        "snap window right", "snap the window right", "snap the window to the right", "snap this window right",
+        "przyciągnij okno do prawej", "przypnij okno do prawej", "przenieś okno na prawą połowę ekranu",
+        "przyciągnij okno w prawo",
+    )),
+    "maximize": QuickAction("Maximize", "press win+up", (
+        "maximize window", "maximize the window", "maximize this window", "maximise the window",
+        "maksymalizuj okno", "zmaksymalizuj okno", "zmaksymalizuj to okno",
+    )),
 }
 
 _PHRASES = {
@@ -62,12 +91,16 @@ _PHRASES = {
     for key, action in ACTIONS.items()
     for phrase in (action.label, *action.phrases)
 }
+_POLITE = re.compile(r"^(?:please|prosze),? |,? (?:please|prosze)$")
 
 
 def exact_action(text: str) -> str | None:
-    """Match the entire utterance, allowing dictation punctuation and omitted accents."""
+    """Match the full request, tolerating dictation punctuation and polite wrappers."""
+    # Never search for action words inside a negation, quote or longer task.
     phrase = " ".join(_fold(text).split())
-    return _PHRASES.get(phrase.removesuffix(".").removesuffix("!"))
+    if phrase.endswith((".", "!")):
+        phrase = phrase[:-1].rstrip()
+    return _PHRASES.get(_POLITE.sub("", phrase))
 
 
 async def suggest(text: str, cfg: Config) -> str | None:
@@ -77,10 +110,8 @@ async def suggest(text: str, cfg: Config) -> str | None:
     if exact or not text:
         return exact
 
-    # A polite request can still be suggested offline, never executed as an
-    # exact match. Don't use keywords that could match a negation or subtask.
-    polite = _fold(text).removeprefix("please ").removeprefix("prosze ")
-    fallback = exact_action(polite.removesuffix(" please").removesuffix(" prosze"))
+    # A question can be suggested for review, but never treated as an imperative.
+    fallback = exact_action(text[:-1]) if text.endswith("?") else None
     if split_spec(cfg.decider)[0] not in {"jf", "jev", "typesafe"} or not cfg.api_key("typesafe"):
         return fallback
 

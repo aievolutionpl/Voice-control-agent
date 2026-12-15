@@ -84,6 +84,8 @@ public final class VoicePlayer {
     let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
     var started = false
     public var onLevel: ((Double) -> Void)?
+    public var onPlaying: ((Bool) -> Void)?
+    private var lastBuffer: UUID?
 
     public init() {}
 
@@ -97,24 +99,42 @@ public final class VoicePlayer {
         for i in 0..<n { dst[i] = Float(Int16(littleEndian: samples[i])) / 32768 }
         onLevel?(AudioLevel.level(samples))
         if !started {
-            engine.attach(node)
-            engine.connect(node, to: engine.mainMixerNode, format: format)
+            if node.engine == nil {
+                engine.attach(node)
+                engine.connect(node, to: engine.mainMixerNode, format: format)
+            }
             do { try engine.start() } catch { return }
             node.play()
             started = true
         }
-        node.scheduleBuffer(buf)
+        let id = UUID()
+        if lastBuffer == nil { onPlaying?(true) }
+        lastBuffer = id
+        node.scheduleBuffer(buf, at: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self, self.lastBuffer == id else { return }
+                self.finishPlayback()
+            }
+        }
+    }
+
+    private func finishPlayback() {
+        guard lastBuffer != nil else { return }
+        lastBuffer = nil
+        onPlaying?(false)
     }
 
     /// Barge-in: drop whatever is still queued.
     public func flush() {
         guard started else { return }
+        finishPlayback()
         node.stop()
         node.play()
     }
 
     public func stop() {
         guard started else { return }
+        finishPlayback()
         node.stop()
         engine.stop()
         started = false

@@ -16,6 +16,7 @@ public enum EventType {
     public static let mediaFrameMeta = "media.frame.meta"
     public static let liveStart = "live.start"
     public static let liveStop = "live.stop"
+    public static let liveMute = "live.mute"
     public static let axResult = "ax.result"
     // brain -> client
     public static let liveState = "live.state"
@@ -121,7 +122,42 @@ public struct SessionCreate: Codable, Equatable, Sendable {
 /// the offline fake stay reachable from `freefall-client` for development only.
 public enum LiveProviders {
     public static let appDefault = "gemini-live:gemini-4-live"
-    public static let appVendors: Set<String> = ["gemini-live", "gemini", "openai-realtime", "realtime", "openai"]
+    public static let gpt = "openai-realtime:gpt-realtime-2.1"
+    public static let gptMini = "openai-realtime:gpt-realtime-2.1-mini"
+    public static let gptLive = "openai-live:gpt-live-1.1"
+    public static let presets = [gptLive, gpt, gptMini, appDefault]
+    public static let voices = ["marin", "cedar"]
+
+    /// Preserve a valid custom selection made by earlier clients.
+    public static func choices(including spec: String) -> [String] {
+        let current = forApp(spec)
+        return presets.contains(current) ? presets : presets + [current]
+    }
+
+    public static func title(_ spec: String) -> String {
+        switch spec {
+        case gptLive: return "GPT Live 1.1"
+        case gpt: return "GPT Realtime 2.1"
+        case gptMini: return "GPT Realtime 2.1 Mini"
+        case appDefault: return "Gemini 4 Live"
+        default: return spec
+        }
+    }
+
+    public static func usesOpenAI(_ spec: String) -> Bool {
+        guard let vendor = spec.split(separator: ":").first else { return false }
+        return ["openai-live", "openai-realtime", "realtime", "openai"].contains(vendor.lowercased())
+    }
+
+    public static func voiceOnly(_ spec: String) -> Bool {
+        spec.lowercased().hasPrefix("openai-live:")
+    }
+
+    public static func keyAccount(_ spec: String) -> String {
+        usesOpenAI(spec) ? "OPENAI_API_KEY" : "GEMINI_API_KEY"
+    }
+
+    public static let appVendors: Set<String> = ["gemini-live", "gemini", "openai-live", "openai-realtime", "realtime", "openai"]
 
     /// `spec` when the app may use it, else the default.
     public static func forApp(_ spec: String?) -> String {
@@ -133,7 +169,18 @@ public enum LiveProviders {
 
 public struct LiveStart: Codable, Equatable, Sendable {
     public var provider: String?
-    public init(provider: String? = nil) { self.provider = provider }
+    public var speak: Bool?
+    public var voice: String?
+    public init(provider: String? = nil, speak: Bool? = nil, voice: String? = nil) {
+        self.provider = provider
+        self.speak = speak
+        if let provider, LiveProviders.usesOpenAI(provider), !LiveProviders.voiceOnly(provider),
+           let voice, LiveProviders.voices.contains(voice) {
+            self.voice = voice
+        } else {
+            self.voice = nil
+        }
+    }
 }
 
 public struct LiveState: Codable, Equatable, Sendable {
@@ -439,8 +486,8 @@ public struct ErrorEvent: Codable, Equatable, Sendable {
 }
 
 public enum Freefall {
-    public static let version = "0.2.0"
-    public static let clientName = "Freefall.app/0.2"
+    public static let version = "0.4.0"
+    public static let clientName = "Freefall.app/0.4"
     /// Value put in kCGEventSourceUserData on every event Freefall posts, so the
     /// listen-only tap can tell agent input from user input. Same as the Python core.
     public static let eventTag: Int64 = 0x05C7_D1FE

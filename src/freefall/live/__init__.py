@@ -19,6 +19,7 @@ LIVE_VENDORS = {
     "gemini-live": "gemini",
     "gemini": "gemini",
     "openai-realtime": "openai",
+    "openai-live": "gpt_live",
     "realtime": "openai",
     "openai": "openai",
     "qwen": "qwen",

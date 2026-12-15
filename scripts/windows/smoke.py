@@ -1,5 +1,6 @@
 """Exercise the packaged Tk client with an offline task and a synthetic screen."""
 
+import asyncio
 import os
 import sys
 import tempfile
@@ -21,6 +22,75 @@ def invoke(app, start, status):
     print(log)
     assert app.stop is None and app.status.get() == status, app.status.get()
     return log
+
+
+def wait_for(app, condition):
+    deadline = time.monotonic() + 6
+    while not condition() and time.monotonic() < deadline:
+        app.root.update()
+        time.sleep(0.015)
+    assert condition(), app.log.get("1.0", "end")
+    app.root.update()
+
+
+def setup_walkthrough(app):
+    assert app.page == "Start"
+    text = invoke(app, app.guide_action.invoke, "Previewed")
+    assert "No keys were sent" in text
+    app.guide_next.invoke()
+    assert app.guide_step == 1
+    with patch("freefall.audio.check.check_microphone", return_value="Microphone ready. Test.") as check:
+        invoke(app, app.guide_action.invoke, "Mic ready")
+        check.assert_awaited_once()
+    app.guide_next.invoke()
+    app.guide_action.invoke()
+    assert app.page == "Talk" and app.voice_mode.get() == "GPT-Live"
+    app.show("Task")
+
+
+def voice_handoff(app):
+    from freefall.audio import gpt_live
+
+    async def voice(cfg, stop, emit, **kw):
+        assert kw["model"] == "gpt-live-1.1" and kw["voice"] == "gleam"
+        emit("state", "Listening")
+        emit("new_turn", "")
+        emit("user", "Open File Explorer")
+        emit("level", "62")
+        emit("caption", "Review the shortcut.")
+        emit("proposal", "Open File Explorer")
+        while not stop.stopped:
+            await asyncio.sleep(0.01)
+
+    app.show("Talk")
+    app.voice_key.set("test-voice")
+    with (
+        patch.object(gpt_live, "converse", voice),
+        patch("tkinter.messagebox.askokcancel", return_value=True),
+        patch("tkinter.messagebox.askyesno", return_value=False) as decline,
+        patch("freefall.call_controls.send_shortcut", side_effect=AssertionError("No approval")) as action,
+        patch("freefall.call_controls.capture_once", side_effect=AssertionError("No request")) as capture,
+    ):
+        app.call.invoke()
+        wait_for(app, lambda: app.send_key.winfo_ismapped())
+        assert app.level == 62 and app.last_proposal == "Open File Explorer"
+        app.mute.invoke()
+        assert app.muted.is_set()
+        app.toggle_mini()
+        app.mini_key.invoke()
+        decline.assert_called_once()
+        action.assert_not_called()
+        capture.assert_not_called()
+        app.toggle_mini()
+        app.draft.invoke()
+        wait_for(app, lambda: app.stop is None)
+        assert app.page == "Task" and app.text() == "Open File Explorer" and not app.live.get()
+        assert "test-voice" not in app.log.get("1.0", "end")
+    for mode in ("OpenAI Realtime", "Selected model", "GPT-Live"):
+        app.voice_mode.set(mode)
+        app.refresh()
+        app.root.update()
+        assert bool(app.rt_row.winfo_manager()) == (mode == "OpenAI Realtime")
 
 
 def connections(app, network):
@@ -141,6 +211,7 @@ def demo():
         try:
             app = Desktop(root)
             root.update()
+            setup_walkthrough(app)
             assert app.model.get() == "demo" and not app.live.get()
             assert app.control.instate(["disabled"])
             log = invoke(app, app.run.invoke, "Previewed")
@@ -158,6 +229,8 @@ def demo():
             assert "File Explorer" in log and "No keys were sent" in log
             network.assert_not_called()
             connections(app, network)
+            voice_handoff(app)
+            assert network.await_count == 3
             live.assert_not_called()
             dialog.assert_not_called()
             monitor.return_value.start.return_value.stop.assert_called_once()

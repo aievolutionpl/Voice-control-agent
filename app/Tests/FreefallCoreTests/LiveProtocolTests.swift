@@ -42,6 +42,29 @@ import Testing
         #expect(LiveProviders.forApp("gemini-live:gemini-4-live") == "gemini-live:gemini-4-live")
     }
 
+    @Test func livePickerMapsToProviderAndKey() {
+        #expect(LiveProviders.presets == ["openai-live:gpt-live-1.1", "openai-realtime:gpt-realtime-2.1",
+                                        "openai-realtime:gpt-realtime-2.1-mini", "gemini-live:gemini-4-live"])
+        #expect(LiveProviders.keyAccount(LiveProviders.gptMini) == "OPENAI_API_KEY")
+        #expect(LiveProviders.keyAccount(LiveProviders.appDefault) == "GEMINI_API_KEY")
+        #expect(LiveProviders.choices(including: "realtime:custom").last == "realtime:custom")
+        #expect(LiveProviders.choices(including: "fake:fixture") == LiveProviders.presets)
+    }
+
+    @Test func spokenRepliesUseOnlySupportedVoices() throws {
+        let event = LiveStart(provider: LiveProviders.gpt, speak: true, voice: "cedar")
+        let data = try JSONValue.from(event)
+        #expect(data == ["provider": "openai-realtime:gpt-realtime-2.1", "speak": true, "voice": "cedar"])
+        #expect(LiveStart(provider: LiveProviders.gptMini, voice: "invalid").voice == nil)
+        #expect(LiveStart(provider: LiveProviders.appDefault, speak: true, voice: "marin").voice == nil)
+        #expect(LiveProviders.voiceOnly(LiveProviders.gptLive))
+        #expect(!LiveProviders.voiceOnly(LiveProviders.gptMini))
+        #expect(LiveProviders.keyAccount(LiveProviders.gptLive) == "OPENAI_API_KEY")
+        let chat = LiveStart(provider: LiveProviders.gptLive, speak: true, voice: "cedar")
+        #expect(try JSONValue.from(chat) == ["provider": "openai-live:gpt-live-1.1", "speak": true])
+        #expect(try JSONValue.from(LiveStart()) == [:])
+    }
+
     @Test func sessionCreateAdvertisesLiveCapabilities() throws {
         let c = SessionCreate(displays: [], mode: .background, inputBackend: "pid-events")
         #expect(c.capabilities == ["ax.query", "live", "voice.out"])

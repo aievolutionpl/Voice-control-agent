@@ -1,7 +1,9 @@
 """Realtime speech over an in-memory socket with fake PortAudio callbacks."""
 import asyncio
 import base64
+import io
 import json
+import queue
 import sys
 import threading
 from contextlib import contextmanager
@@ -9,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from PIL import Image
 
 from freefall.audio import conversation as chat
 from freefall.safety import KillSwitch
@@ -200,3 +203,168 @@ def test_native_sample_rate_fallback_and_cancellation(rig):
         assert not rig.streams and rig.ws.closed
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("pace, detection", [
+    ("Natural", {"type": "semantic_vad", "eagerness": "auto"}),
+    ("Fast", {"type": "server_vad", "prefix_padding_ms": 300, "silence_duration_ms": 260}),
+    ("Patient", {"type": "server_vad", "prefix_padding_ms": 300, "silence_duration_ms": 850}),
+])
+def test_pace_preserves_interruption_and_auto_reply(pace, detection):
+    audio = chat._setup("marin", pace)["session"]["audio"]
+    assert audio["input"]["turn_detection"] == dict(detection, create_response=True, interrupt_response=True)
+    assert audio["input"]["noise_reduction"]["type"] == "near_field"
+
+
+def test_streaming_captions_follow_the_current_turn_only(rig):
+    async def run():
+        session = start(rig, pace="Fast")
+        await until(lambda: "mic" in rig.streams)
+        assert rig.ws.sent[0]["session"]["audio"]["input"]["turn_detection"]["silence_duration_ms"] == 260
+        rig.ws.feed("input_audio_buffer.speech_started", item_id="a")
+        rig.ws.feed("input_audio_buffer.speech_stopped")
+        rig.ws.feed("response.created", response={"id": "first"})
+        rig.ws.feed("response.output_audio_transcript.delta", response_id="first", delta="Dzień ")
+        rig.ws.feed("response.output_audio_transcript.delta", response_id="first", delta="dobry")
+        await until(lambda: ("caption", "Dzień dobry") in rig.events)
+        assert ("caption", "Dzień ") in rig.events
+        rig.ws.feed("input_audio_buffer.speech_started", item_id="b")
+        rig.ws.feed("response.output_audio_transcript.done", response_id="first", transcript="Stale")
+        rig.ws.feed("response.done", response={"id": "first", "status": "cancelled"})
+        rig.ws.feed("input_audio_buffer.speech_stopped")
+        rig.ws.feed("response.created", response={"id": "second"})
+        rig.ws.feed("conversation.item.input_audio_transcription.completed", item_id="b", transcript="Hi")
+        rig.ws.feed("conversation.item.input_audio_transcription.completed", item_id="a", transcript="Stale")
+        rig.ws.feed("response.output_audio_transcript.delta", response_id="first", delta="Stale")
+        rig.ws.feed("response.done", response={"id": "first", "status": "cancelled"})
+        rig.ws.feed("response.output_audio_transcript.delta", response_id="second", delta="Hello")
+        rig.ws.feed("response.done", response={"id": "second", "status": "completed"})
+        await until(lambda: ("assistant", "Hello") in rig.events)
+        assert rig.events.count(("new_turn", "")) == 2
+        assert ("caption", "Hello") in rig.events and ("user", "Hi") in rig.events
+        assert not any("Stale" in text for _, text in rig.events)
+        assert [s for kind, s in rig.events if kind == "assistant"] == ["Hello"]
+        rig.stop.trigger("button")
+        await session
+
+    asyncio.run(run())
+
+
+def test_audio_meter_throttles_and_resets_on_mute():
+    audio = chat._Audio(KillSwitch(), threading.Event())
+    events = []
+
+    def emit(kind, text):
+        events.append((kind, text))
+
+    audio.meter(b"\x00\x80" * 480, emit)
+    audio.meter(b"\x01\x22" * 480, emit)
+    audio.meter(b"", emit)
+    audio.meter(bytes(960), emit)
+    assert events == [("level", "100"), ("level", "0"), ("level", "0")]
+
+
+def test_contiguous_playback_across_short_audio_items():
+    audio = chat._Audio(KillSwitch(), threading.Event())
+    first, second = b"\x01\x10" * 240, b"\x02\x22" * 720
+    for name, data in (("a", first), ("b", second)):
+        audio.enqueue({"item_id": name, "delta": base64.b64encode(data).decode()})
+    out = bytearray(960)
+    audio.play(out, 480, None, None)
+    assert out == first + second[:480]
+    cut, = audio.interrupt()
+    assert cut["item_id"] == "b" and cut["audio_end_ms"] == 10
+
+
+def snapshot():
+    data = io.BytesIO()
+    Image.new("RGB", (32, 18), "navy").save(data, format="JPEG")
+    return data.getvalue()
+
+
+def test_explicit_image_waits_for_idle_is_sent_once_and_cannot_propose_actions(rig):
+    async def run():
+        share = queue.Queue(maxsize=1)
+        session = start(rig, share=share)
+        await until(lambda: rig.streams)
+        rig.ws.feed("input_audio_buffer.speech_started")
+        await until(lambda: ("new_turn", "") in rig.events)
+        frame = snapshot()
+        share.put_nowait(frame)
+        await asyncio.sleep(0.025)
+        assert not rig.ws.of_type("conversation.item.create")
+        rig.ws.feed("input_audio_buffer.speech_stopped")
+        rig.ws.feed("response.created")
+        rig.ws.feed("response.output_audio.delta", item_id="r1", delta=base64.b64encode(bytes(960)).decode())
+        rig.ws.feed("response.done", response={"status": "completed"})
+        await until(lambda: ("state", "Speaking") in rig.events)
+        await asyncio.sleep(0.025)
+        assert not rig.ws.of_type("conversation.item.create")
+        rig.streams["speaker"]["callback"](bytearray(960), 480, None, None)
+        await until(lambda: rig.ws.of_type("response.create"))
+        item = rig.ws.of_type("conversation.item.create")[0]["item"]
+        assert item["type"] == "message" and item["role"] == "user"
+        content, prompt = item["content"]
+        assert content["type"] == "input_image" and content["image_url"].startswith("data:image/jpeg;base64,")
+        assert base64.b64decode(content["image_url"].split(",")[1]) == frame
+        assert prompt["type"] == "input_text"
+        assert rig.ws.of_type("response.create")[0]["response"]["tool_choice"] == "none"
+        assert len([e for e in rig.events if e[0] == "shared"]) == 1
+        assert frame[:30].hex() not in repr(rig.events) and "base64" not in repr(rig.events)
+        rig.ws.feed("response.created")
+        call = {"type": "function_call", "name": "propose_task", "arguments": '{"task":"Click"}', "call_id": "c"}
+        rig.ws.feed("response.done", response={"status": "completed", "output": [call]})
+        await until(lambda: rig.ws.of_type("conversation.item.delete"))
+        assert rig.ws.sent[-1] == {"type": "conversation.item.delete", "item_id": item["id"]}
+        assert not any(k == "proposal" for k, _ in rig.events)
+        assert len(rig.ws.of_type("conversation.item.create")) == 1
+        rig.stop.trigger("button")
+        await session
+
+    asyncio.run(run())
+
+
+def test_snapshot_rejected_locally_and_waiting_image_never_sent_after_stop(rig):
+    async def run():
+        share = queue.Queue(maxsize=1)
+        session = start(rig, share=share)
+        await until(lambda: rig.streams)
+        share.put_nowait(b"fixture-token")
+        await until(lambda: any(k == "error" for k, _ in rig.events))
+        assert "fixture-token" not in repr(rig.events)
+        rig.ws.feed("response.created")
+        await until(lambda: ("caption", "") in rig.events)
+        share.put_nowait(snapshot())
+        rig.stop.trigger("button")
+        await session
+        assert not rig.ws.of_type("conversation.item.create")
+
+    asyncio.run(run())
+
+
+def test_auto_reply_racing_with_a_snapshot_does_not_retry_or_disconnect(rig):
+    async def run():
+        share = queue.Queue(maxsize=1)
+        session = start(rig, share=share)
+        await until(lambda: rig.streams)
+        share.put_nowait(snapshot())
+        await until(lambda: rig.ws.of_type("response.create"))
+        request = rig.ws.of_type("response.create")[0]
+        rig.ws.feed("response.created", response={"id": "auto"})
+        rig.ws.feed("error", error={"event_id": request["event_id"],
+                                    "code": "conversation_already_has_active_response"})
+        rig.ws.feed("response.done", response={"id": "auto", "status": "completed"})
+        await until(lambda: rig.ws.of_type("conversation.item.delete"))
+        assert not any(kind == "error" for kind, _ in rig.events)
+        assert len(rig.ws.of_type("response.create")) == 1 and not session.done()
+        rig.stop.trigger("button")
+        await session
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("invalid", [{"model": "gpt-live-1.1"}, {"voice": "invalid"}, {"pace": "unknown"}])
+def test_invalid_settings_cannot_start_a_billed_session(rig, invalid):
+    asyncio.run(chat.converse(rig.cfg, rig.stop, lambda k, t: rig.events.append((k, t)), **invalid))
+    assert rig.events[-1][0] == "error"
+    rig.connect.assert_not_called()

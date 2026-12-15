@@ -8,6 +8,8 @@ struct PopoverView: View {
     var openSettings: () -> Void = {}
     var openHistory: () -> Void = {}
     @FocusState var askFocused: Bool
+    @State var checkingLive = false
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
@@ -15,24 +17,41 @@ struct PopoverView: View {
             if let note = state.brainNote, state.status != .connected {
                 brainProblem(note).padding(.horizontal, 14).padding(.bottom, 10)
             }
-            askField.padding(.horizontal, 14)
+            if !state.live {
+                askField.padding(.horizontal, 14)
+                    .disabled(state.submittingDictation || state.demo == .running)
+            }
+            if state.submittingDictation {
+                HStack {
+                    Text("Waiting to send dictation").font(T.callout)
+                    Spacer()
+                    Button("Cancel") { state.stop() }.buttonStyle(LinkButton(color: P.cutaway))
+                }.padding(.horizontal, 14).padding(.top, 8)
+            }
             mode.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 12)
             if let t = state.current {
                 Divider().overlay(P.hairline)
                 now(t).padding(14)
             }
-            Divider().overlay(P.hairline)
-            recent.padding(14)
+            if !state.live && !checkingLive {
+                Divider().overlay(P.hairline)
+                recent.padding(14)
+            }
             Divider().overlay(P.hairline)
             footer.padding(.horizontal, 14).padding(.vertical, 9)
         }
-        .frame(width: 360)
+        .frame(width: 366)
+        .onDisappear { checkingLive = false }
+        .animation(reduceMotion ? nil : Theme.Motion.snappy, value: state.live)
+        .animation(reduceMotion ? nil : Theme.Motion.snappy, value: checkingLive)
         .background(P.surface.opacity(Theme.Accessibility.reduceTransparency ? 1 : 0))
     }
 
     var statusText: (String, Color) {
+        if state.listening { return ("Dictating", P.canopy) }
+        if state.live { return (state.liveDetail ?? "Live", state.liveMuted ? P.hold : P.landed) }
         switch state.status {
-        case .off: return ("Not connected", P.ink3)
+        case .off: return ("Standby", P.ink3)
         case .connecting: return ("Connecting", P.hold)
         case .unreachable: return ("Not reachable", P.cutaway)
         case .connected:
@@ -61,7 +80,7 @@ struct PopoverView: View {
     var header: some View {
         HStack(spacing: 8) {
             DropMark(size: 16)
-            Text("Freefall").font(T.headline).foregroundStyle(P.ink)
+            Text("Voice-control-agent").font(T.headline).foregroundStyle(P.ink)
             Spacer()
             HStack(spacing: 5) {
                 Circle().fill(statusText.1).frame(width: 6, height: 6)
@@ -89,7 +108,7 @@ struct PopoverView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
-            TextField("Ask Freefall to do something", text: $state.draft)
+            TextField("Describe a desktop task", text: $state.draft)
                 .textFieldStyle(.plain)
                 .font(T.body)
                 .foregroundStyle(P.ink)
@@ -104,30 +123,77 @@ struct PopoverView: View {
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(askFocused ? P.canopy.opacity(0.6) : P.hairline, lineWidth: askFocused ? 1.5 : 0.5))
     }
 
-    /// Live: always-on voice + screen session (README: Live mode).
-    var liveToggle: some View {
-        HStack(spacing: 8) {
-            Circle().fill(state.live ? P.canopy : P.ink3).frame(width: 6, height: 6)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Live").font(T.label).foregroundStyle(P.ink)
-                Text(state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts")
-                    .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
+    var livePanel: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            if state.live {
+                HStack(spacing: 8) {
+                    InputWave(model: state.overlay.model)
+                    Text(LiveProviders.title(state.liveProvider)).font(T.headline)
+                    Spacer()
+                    Button(state.liveMuted ? "Unmute" : "Mute") { state.toggleMute() }
+                        .buttonStyle(LinkButton()).disabled(state.session?.liveReady != true)
+                    Button("Stop") { state.stop() }.buttonStyle(LinkButton(color: P.cutaway))
+                }
+                if state.session?.canInterrupt == false {
+                    Text("Use Stop here. Double Esc requires Input Monitoring.")
+                        .font(T.caption).foregroundStyle(P.ink2)
+                }
+                if state.voiceOnly {
+                    if !state.voiceDraft.isEmpty {
+                        Text(state.voiceDraft).font(T.body).lineLimit(3)
+                        Button("Review draft") {
+                            state.reviewDraft()
+                            askFocused = true
+                        }.buttonStyle(SecondaryButton())
+                    } else {
+                        Text("Voice only. Speak to compose a task draft.").font(T.callout).foregroundStyle(P.ink2)
+                    }
+                } else {
+                    Text("Sharing screen · \(state.effectiveMode.title)").font(T.callout).foregroundStyle(P.ink2)
+                }
+            } else {
+                HStack(spacing: 6) {
+                    Image(systemName: "waveform").foregroundStyle(P.canopy).accessibilityHidden(true)
+                    LivePicker(state: state).labelsHidden()
+                    Spacer(minLength: 0)
+                    Button(checkingLive ? "Cancel" : "Live") { checkingLive.toggle() }
+                        .buttonStyle(SecondaryButton())
+                        .disabled(state.listening || state.submittingDictation || state.demo == .running || state.current != nil)
+                }
+                Text(state.voiceOnly ? "Voice only · Review requests as drafts" : "Voice + screen · \(state.effectiveMode.title)")
+                    .font(T.callout).foregroundStyle(P.ink2)
+                if checkingLive {
+                    Text(state.voiceOnly
+                         ? "Send continuous microphone audio to OpenAI until you stop. No screen or app control. API charges apply."
+                         : "Share your microphone and screen until Stop. Your provider and configured checks can receive context. API charges apply.")
+                        .fixedSize(horizontal: false, vertical: true)
+                        .font(T.callout).foregroundStyle(P.ink)
+                    Button(state.voiceOnly ? "Start conversation" : "Start Live · \(state.effectiveMode.title)") {
+                        checkingLive = false
+                        state.startLive()
+                    }
+                    .buttonStyle(PrimaryButton())
+                    .disabled(state.listening || state.submittingDictation || state.demo == .running || state.current != nil)
+                }
+                if let notice = state.liveNotice {
+                    Text(notice).font(T.callout).foregroundStyle(P.cutaway)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            Spacer()
-            Toggle("", isOn: Binding(get: { state.live }, set: { state.setLive($0) }))
-                .toggleStyle(.switch).controlSize(.small).labelsHidden()
-                .accessibilityLabel("Live mode")
         }
+        .padding(11)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
     }
 
     var mode: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            liveToggle.padding(.bottom, 3)
-            ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
-            Text(BrainLaunch.provider(named: state.provider).scripted
-                 ? "The Demo model always runs as a dry run: it plans and clicks nothing."
-                 : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
-                .animation(Theme.Motion.snappy, value: state.mode)
+        VStack(alignment: .leading, spacing: 8) {
+            livePanel
+            if !state.live {
+                ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
+                Text(BrainLaunch.provider(named: state.provider).scripted
+                     ? "Desktop Demo runs in Dry-run. Nothing is clicked."
+                     : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
+            }
         }
     }
 

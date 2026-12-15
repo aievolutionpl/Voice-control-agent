@@ -14,7 +14,7 @@ class FrameRing:
         self._lock = threading.Lock()
         self._seq = 0
         self.last_changed_t: float | None = None
-        self._waiters: dict[asyncio.Event, asyncio.AbstractEventLoop] = {}
+        self._waiters: dict[asyncio.Event, tuple[asyncio.AbstractEventLoop, float | None]] = {}
         self.capture_requested = threading.Event()
 
     def push(self, frame: Frame, *, seq: int | None = None) -> Frame:
@@ -27,7 +27,7 @@ class FrameRing:
             waiters = tuple(self._waiters.items())
         # A capture worker can publish from a different thread. Schedule the
         # notification on each reader's loop, outside the queue lock.
-        for ready, loop in waiters:
+        for ready, (loop, _) in waiters:
             try:
                 loop.call_soon_threadsafe(ready.set)
             except RuntimeError:
@@ -55,7 +55,13 @@ class FrameRing:
                     return f
         return None
 
-    async def wait_for(self, predicate, timeout: float, poll: float | None = None) -> Frame | None:
+    def awaiting_reaction(self, capture_t: float) -> bool:
+        """Only samples started after a pending action can show its result."""
+        with self._lock:
+            return any(t is not None and t < capture_t for _, t in self._waiters.values())
+
+    async def wait_for(self, predicate, timeout: float, poll: float | None = None, *,
+                       action_t: float | None = None) -> Frame | None:
         """Wake on push. External predicates can also request periodic checks."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
@@ -70,7 +76,9 @@ class FrameRing:
                 if left <= 0:
                     return None
                 # Check and subscribe atomically so a racing push cannot be lost.
-                self._waiters[ready] = loop
+                self._waiters[ready] = (loop, action_t)
+                if action_t is not None:
+                    self.capture_requested.set()
             try:
                 async with asyncio.timeout(min(left, poll) if poll else left):
                     await ready.wait()
@@ -84,8 +92,4 @@ class FrameRing:
         return await self.wait_for(lambda f: True, timeout)
 
     async def wait_change_after(self, t: float, timeout: float) -> Frame | None:
-        match = self.changed_after(t)
-        if match is not None or timeout <= 0:
-            return match
-        self.capture_requested.set()
-        return await self.wait_for(lambda f: f.changed and f.t > t, timeout)
+        return await self.wait_for(lambda f: f.changed and f.t > t, timeout, action_t=t)

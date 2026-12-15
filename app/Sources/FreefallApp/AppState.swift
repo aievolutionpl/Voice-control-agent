@@ -42,10 +42,9 @@ final class AppState: ObservableObject {
     @Published var mode: InputMode {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
-            if mode != oldValue, let active = session {
-                active.close()
-                session = nil
-                status = .off
+            if mode != oldValue {
+                pendingText.removeAll()
+                if live { endLive(notify: true) } else { disconnect() }
             }
         }
     }
@@ -70,6 +69,13 @@ final class AppState: ObservableObject {
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
+    @Published var liveNotice: String?
+    @Published var liveMuted = false
+    @Published var voiceDraft = ""
+    @Published var liveVoice: String { didSet { defaults.set(liveVoice, forKey: "liveVoice") } }
+    var voiceOnly: Bool { LiveProviders.voiceOnly(liveProvider) }
+    private var connectionID = UUID()
+    private var liveID = UUID()
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
@@ -84,13 +90,17 @@ final class AppState: ObservableObject {
     var pendingText: [String] = []
     var forcedMode: InputMode?
     var session: ClientSession?
-    let mic = MicStreamer()
+    let mic = MicStreamer(chunkMs: 20)
     var audioSeq: UInt32 = 0
+    private var dictation = Data()
+    private var dictationID = UUID()
+    private var released = false
+    @Published var submittingDictation = false
     var confirmStarted: [String: Date] = [:]
 
     init() {
         let d = UserDefaults.standard
-        mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
+        mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .dryRun
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         provider = d.string(forKey: "provider") ?? "OpenAI"
         model = d.string(forKey: "model") ?? "gpt-6-luna"
@@ -102,9 +112,16 @@ final class AppState: ObservableObject {
         speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
         onboarded = d.bool(forKey: "onboarded")
-        liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
+        let saved = d.string(forKey: "liveProvider")
+        liveProvider = saved == nil && !d.bool(forKey: "onboarded") ? LiveProviders.gptLive : LiveProviders.forApp(saved)
+        let voice = d.string(forKey: "liveVoice") ?? "marin"
+        liveVoice = LiveProviders.voices.contains(voice) ? voice : "marin"
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
-        tasks = HistoryStore.load()
+        tasks = HistoryStore.load().map { previous in
+            var task = previous
+            if task.state == "active" { task.state = "stopped" }
+            return task
+        }
     }
 
     var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
@@ -135,10 +152,23 @@ final class AppState: ObservableObject {
 
     // MARK: - Session
 
-    /// Start the local brain if needed (and allowed), then open the session.
-    func connect() {
+    func disconnect() {
+        connectionID = UUID()
+        brainNote = nil
         session?.close()
         session = nil
+        for i in tasks.indices where tasks[i].state == "active" {
+            tasks[i].state = "stopped"
+            tasks[i].ended = Date()
+        }
+        status = .off
+        discardDictation()
+    }
+
+    /// The voice-only session must never turn into a desktop session on a late callback.
+    func connect() {
+        disconnect()
+        let attempt = connectionID
         status = .connecting
         guard autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil else {
             openSession()
@@ -146,7 +176,7 @@ final class AppState: ObservableObject {
         }
         brainNote = brain.running ? nil : "Starting the brain"
         brain.ensure(brainURL: brainURL, providerSpec: providerSpec, keys: keychainKeys()) { [weak self] outcome in
-            guard let self else { return }
+            guard let self, self.connectionID == attempt else { return }
             switch outcome {
             case .started:
                 self.brainNote = nil
@@ -164,18 +194,19 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
-        guard brain.running else {
-            if session != nil { connect() }  // re-apply the effective mode (Demo = dry run)
-            return
-        }
-        DispatchQueue.global().async { [self] in
-            brain.stop()
-            DispatchQueue.main.async { self.connect() }
-        }
+        pendingText.removeAll()
+        if live { endLive(notify: true) } else { disconnect() }
+        // Wait for the next user request before reopening screen capture.
+        brain.scheduleStop()
     }
 
     func failPending(_ why: String) {
+        discardDictation()
         pendingText.removeAll()
+        if live {
+            endLive(notify: false)
+            liveNotice = why
+        }
         if demo == .running {
             demo = .failed(why)
             forcedMode = nil  // the next session uses the mode the user picked
@@ -191,6 +222,9 @@ final class AppState: ObservableObject {
         cfg.capture.includeOwnWindows = letModelSeeFreefall
         overlay.setVisibleToCapture(letModelSeeFreefall)
         cfg.speakLive = true
+        cfg.voiceOnly = live && voiceOnly
+        cfg.capture.maxFPS = speed >= 1 ? 8 : speed <= 0 ? 2 : 4
+        cfg.flyBeforeActing = !live && showBuddy && speed < 1 && !Theme.Motion.reduce
         let s = ClientSession(config: cfg, overlay: overlay)
         s.events.connected = { [weak self, weak s] _ in
             guard let self, let s, self.session === s else { return }
@@ -198,19 +232,47 @@ final class AppState: ObservableObject {
             let queued = self.pendingText
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0) }
-            if self.live { s.startLive(provider: LiveProviders.forApp(self.liveProvider)) }  // a reconnect keeps Live on
+            if self.live {
+                s.startLive(provider: LiveProviders.forApp(self.liveProvider), voice: self.liveVoice)
+            } else {
+                self.sendDictationIfReady()
+            }
         }
         s.events.disconnected = { [weak self, weak s] why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
             guard let self, let s, self.session === s else { return }
             self.status = .unreachable(why)
+            self.brainNote = why
             self.failPending(why)
+        }
+        s.events.stoppedByUser = { [weak self, weak s] in
+            guard let self, let s, self.session === s else { return }
             if self.live { self.endLive(notify: false) }
+            self.discardDictation()
         }
         s.events.liveState = { [weak self, weak s] l in
-            guard let self, let s, self.session === s else { return }
-            self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
-            if !l.on && self.live { self.endLive(notify: false) }
+            guard let self, let s, self.session === s, self.live else { return }
+            guard s.liveReady else {
+                self.endLive(notify: false)
+                self.liveNotice = l.error
+                return
+            }
+            self.startLiveMicrophone(s)
+        }
+        s.events.liveActivity = { [weak self, weak s] a in
+            guard let self, let s, self.session === s, s.liveReady, !self.liveMuted else { return }
+            if a.who == "user", a.active { self.voiceDraft = "" }
+            self.liveDetail = a.who == "user" ? (a.active ? "Listening" : "Thinking")
+                : (a.active ? "Speaking" : "Listening")
+        }
+        s.events.voicePlaying = { [weak self, weak s] playing in
+            guard let self, let s, self.session === s, s.liveReady, !self.liveMuted else { return }
+            self.liveDetail = playing ? "Speaking" : "Listening"
+        }
+        s.events.liveTranscript = { [weak self, weak s] t in
+            guard let self, let s, self.session === s, s.liveReady, self.voiceOnly,
+                  t.role == "user", t.final == true else { return }
+            self.voiceDraft = t.text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         s.events.say = { [weak self] text in self?.demoSaid = text }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
@@ -225,7 +287,7 @@ final class AppState: ObservableObject {
 
     func ask(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return }
+        guard !t.isEmpty, !live, !listening, !submittingDictation, demo != .running else { return }
         if let session, status == .connected {
             session.sendText(t)  // also resumes input after a stop
         } else {
@@ -265,74 +327,174 @@ final class AppState: ObservableObject {
         demo = t.state == "done" ? .done(planned: planned, said: demoSaid)
             : .failed(t.notes?.last ?? "The dry run stopped before it finished.")
         forcedMode = nil
-        connect()
+        disconnect()
+    }
+
+    func stopDemo() {
+        guard demo == .running else { return }
+        session?.userStop()
+        failPending("Preview stopped.")
+        disconnect()
     }
 
     func stop() {
-        pendingText.removeAll()  // a request still waiting for the brain is dropped too
-        session?.userStop()
+        pendingText.removeAll()
+        discardDictation()
+        if live { endLive(notify: true) } else { session?.userStop() }
     }
 
     // MARK: - Live
 
-    /// Live on: the mic streams continuously to the live model, which watches
-    /// the screen and acts through the same safety gate and modes.
-    func setLive(_ on: Bool) {
-        if on == live { return }
-        if !on { endLive(notify: true); return }
-        if listening { stopListening() }
-        mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
-        mic.onChunk = { [weak self] c in
-            guard let self, self.live else { return }
-            self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
-        }
-        do { try mic.start() } catch {
-            overlay.model.showError("Microphone unavailable")
+    /// The session is fresh for each confirmed start. Wait for the server
+    /// to acknowledge the selected provider before opening the microphone.
+    func startLive() {
+        guard !live, !listening, !submittingDictation, demo != .running, current == nil, pendingText.isEmpty else { return }
+        guard MicStreamer.permission == .authorized else {
+            liveNotice = "Allow Microphone in Settings → Privacy, then start again."
             return
         }
+        guard voiceOnly || CGPreflightScreenCaptureAccess() else {
+            liveNotice = "Allow Screen Recording in Settings → Privacy, then start again."
+            return
+        }
+        liveNotice = nil
         live = true
-        liveDetail = "Starting"
-        if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
+        liveMuted = false
+        voiceDraft = ""
+        liveDetail = "Connecting"
+        let attempt = UUID()
+        liveID = attempt
+        connect()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 40) { [weak self] in
+            guard let self, self.live, self.liveID == attempt, self.session?.liveReady != true else { return }
+            self.endLive(notify: true)
+            self.liveNotice = "Live timed out. Check the provider key and connection."
+        }
+    }
+
+    func startLiveMicrophone(_ s: ClientSession) {
+        guard live, s.liveReady, !liveMuted, !mic.running else { return }
+        mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
+        mic.onChunk = { [weak self, weak s] data in
+            DispatchQueue.main.async {
+                guard let self, let s, self.session === s, s.liveReady, !self.liveMuted else { return }
+                self.audioSeq &+= 1
+                s.sendAudio(data, seq: self.audioSeq)
+            }
+        }
+        do { try mic.start() } catch {
+            endLive(notify: true)
+            liveNotice = "Microphone unavailable. Check Sound settings."
+            return
+        }
+        liveDetail = "Listening"
         overlay.model.set(state: .listening)
+    }
+
+    func toggleMute() {
+        guard let session, session.liveReady else { return }
+        liveMuted.toggle()
+        session.muteLive(liveMuted)
+        if liveMuted {
+            mic.stop()
+            liveDetail = "Muted"
+            overlay.model.setMicLevel(0)
+        } else {
+            startLiveMicrophone(session)
+        }
+    }
+
+    func reviewDraft() {
+        guard voiceOnly, live, !voiceDraft.isEmpty else { return }
+        draft = voiceDraft
+        endLive(notify: true)
+        mode = .dryRun
     }
 
     func endLive(notify: Bool) {
         guard live else { return }
         live = false
         liveDetail = nil
+        liveMuted = false
+        voiceDraft = ""
         mic.stop()
         if notify { session?.stopLive() }
+        disconnect()
         overlay.model.setMicLevel(0)
         overlay.model.set(state: .idle)
     }
 
-    /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
+    /// Warm the connection during dictation. The server only transcribes
+    /// after input.audio.end, so retain one bounded utterance until release.
     func startListening() {
-        guard !listening, !live else { return }
-        if session == nil || status != .connected { connect() }
-        session?.resumeInput()
+        guard !listening, !submittingDictation, !live, demo != .running else { return }
+        guard MicStreamer.permission == .authorized else {
+            PermissionsModel.request("Privacy_Microphone")
+            return
+        }
+        if status != .connected && status != .connecting { connect() }
+        let id = UUID()
+        dictationID = id
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
-        mic.onChunk = { [weak self] c in
-            guard let self else { return }
-            self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
+        mic.onChunk = { [weak self] chunk in
+            DispatchQueue.main.async {
+                guard let self, self.dictationID == id else { return }
+                // Match the server's two-minute limit. Never execute a truncated request.
+                guard self.dictation.count + chunk.count <= 24_000 * 2 * 120 else {
+                    self.discardDictation()
+                    self.overlay.model.showError("Dictation exceeds two minutes")
+                    return
+                }
+                self.dictation.append(chunk)
+            }
         }
         do {
             try mic.start()
             listening = true
             overlay.model.set(state: .listening)
         } catch {
+            discardDictation()
             overlay.model.showError("Microphone unavailable")
         }
     }
 
     func stopListening() {
         guard listening, !live else { return }
+        let id = dictationID
         mic.stop()
         listening = false
-        session?.endAudio()
+        submittingDictation = true
         overlay.model.set(state: .thinking)
+        // mic.stop() emits a final partial buffer. Enqueue release behind it.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.dictationID == id else { return }
+            self.released = true
+            self.sendDictationIfReady()
+        }
+    }
+
+    func sendDictationIfReady() {
+        guard submittingDictation, released, status == .connected, let session, !session.config.voiceOnly, !live else { return }
+        if !dictation.isEmpty {
+            session.resumeInput()
+            audioSeq &+= 1
+            session.sendAudio(dictation, seq: audioSeq)
+            session.endAudio()
+        } else {
+            overlay.model.set(state: .idle)
+        }
+        discardDictation()
+    }
+
+    func discardDictation() {
+        dictationID = UUID()
+        dictation = Data()
+        released = false
+        submittingDictation = false
+        if listening {
+            listening = false
+            mic.stop()
+        }
     }
 
     // MARK: - Task bookkeeping
@@ -453,17 +615,39 @@ enum KeychainStore {
 final class PermissionsModel: ObservableObject {
     @Published var screen = CGPreflightScreenCaptureAccess()
     @Published var accessibility = AXIsProcessTrusted()
+    @Published var input = CGPreflightListenEventAccess()
     @Published var microphone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     var timer: Timer?
 
     func poll() {
         timer?.invalidate()
+        refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
     }
     func refresh() {
-        screen = CGPreflightScreenCaptureAccess()
-        accessibility = AXIsProcessTrusted()
-        microphone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        let hasScreen = CGPreflightScreenCaptureAccess()
+        let hasAccess = AXIsProcessTrusted()
+        let hasInput = CGPreflightListenEventAccess()
+        let hasMic = MicStreamer.permission == .authorized
+        if screen != hasScreen { screen = hasScreen }
+        if accessibility != hasAccess { accessibility = hasAccess }
+        if input != hasInput { input = hasInput }
+        if microphone != hasMic { microphone = hasMic }
+    }
+    deinit { timer?.invalidate() }
+
+    static func request(_ pane: String) {
+        switch pane {
+        case "Privacy_Microphone" where MicStreamer.permission == .notDetermined:
+            AVCaptureDevice.requestAccess(for: .audio) { _ in }
+        case "Privacy_ScreenCapture" where !CGPreflightScreenCaptureAccess():
+            if !CGRequestScreenCaptureAccess() { open(pane) }
+        case "Privacy_ListenEvent" where !CGPreflightListenEventAccess():
+            if !CGRequestListenEventAccess() { open(pane) }
+        case "Privacy_Accessibility" where !AXIsProcessTrusted():
+            _ = AXPermission.check(prompt: true)
+        default: open(pane)
+        }
     }
     static func open(_ pane: String) {
         if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { NSWorkspace.shared.open(u) }

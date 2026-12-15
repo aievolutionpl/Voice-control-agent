@@ -88,16 +88,18 @@ public enum AudioLevel {
 }
 
 /// Microphone -> 24 kHz mono PCM16 chunks. Starting it opens the mic (and may
-/// prompt for permission); nothing starts it until the user holds the talk key.
+/// prompt for permission). The app starts it for push-to-talk or confirmed Live.
 public final class MicStreamer {
     let engine = AVAudioEngine()
     var converter: PCMConverter?
-    var chunker = PCMChunker()
+    var chunker: PCMChunker
     public var onChunk: ((Data) -> Void)?
     public var onLevel: ((Double) -> Void)?
     public private(set) var running = false
 
-    public init() {}
+    public init(chunkMs: Int = 40) {
+        chunker = PCMChunker(chunkMs: chunkMs)
+    }
 
     public static var permission: AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .audio) }
 
@@ -105,10 +107,21 @@ public final class MicStreamer {
         guard !running else { return }
         let input = engine.inputNode
         let fmt = input.outputFormat(forBus: 0)
-        converter = PCMConverter(from: fmt)
-        input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
-        try engine.start()
-        running = true
+        guard fmt.sampleRate > 0, fmt.channelCount > 0, let converter = PCMConverter(from: fmt) else {
+            throw NSError(domain: "Voice-control-agent", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "Select an available microphone in Sound settings."])
+        }
+        self.converter = converter
+        let frames = AVAudioFrameCount(Double(chunker.samplesPerChunk) * fmt.sampleRate / 24_000)
+        input.installTap(onBus: 0, bufferSize: frames, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
+        do {
+            try engine.start()
+            running = true
+        } catch {
+            input.removeTap(onBus: 0)
+            _ = chunker.flush()
+            throw error
+        }
     }
 
     public func stop() {

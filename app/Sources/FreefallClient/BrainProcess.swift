@@ -147,4 +147,7 @@ public final class BrainProcess {
 
     /// Stop the brain we started (no-op for a brain someone else runs).
     public func stop() { queue.sync { stopNow() } }
+
+    /// Queue a settings change ahead of the next launch without blocking the UI.
+    public func scheduleStop() { queue.async { [self] in stopNow() } }
 }

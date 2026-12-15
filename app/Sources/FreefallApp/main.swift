@@ -12,7 +12,7 @@ import SwiftUI
 //                                     render one window with sample data for screenshots
 //                                     (no brain connection, no microphone, no prompts)
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
     let state = AppState.shared
     var statusItem: NSStatusItem?
     let popover = NSPopover()
@@ -25,7 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         item.button?.image = StatusIcon.image(running: false)
         item.button?.target = self
         item.button?.action = #selector(togglePopover)
-        item.button?.setAccessibilityLabel("Freefall")
+        item.button?.setAccessibilityLabel("Voice-control-agent")
         statusItem = item
 
         popover.behavior = .transient
@@ -38,18 +38,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.overlay.show()
         labelObserver = state.$label.sink { [weak self] s in
             self?.statusItem?.button?.image = StatusIcon.image(running: s != .idle)
-            self?.statusItem?.button?.setAccessibilityLabel(s == .idle ? "Freefall" : "Freefall, \(s.word)")
+            self?.statusItem?.button?.setAccessibilityLabel(s == .idle ? "Voice-control-agent" : "Voice-control-agent, \(s.word)")
         }
 
         hotkey = Hotkey(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey),
                         down: { [weak self] in self?.state.startListening() },
                         up: { [weak self] in self?.state.stopListening() })
-        if !state.onboarded { show("onboarding") } else { state.connect() }
+        if !state.onboarded { show("onboarding") }
     }
 
     func applicationWillTerminate(_ n: Notification) {
         state.session?.close()
         state.brain.stop()  // only stops a brain this app started
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let closing = notification.object as? NSWindow,
+              let key = windows.first(where: { $0.value === closing })?.key else { return }
+        if key == "onboarding" { state.stopDemo() }
+        windows.removeValue(forKey: key)
     }
 
     @objc func togglePopover() {
@@ -66,8 +73,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         let w = AppWindows.make(name, state: state) { [weak self] in
             self?.windows[name]?.close()
-            self?.state.connect()
+            self?.togglePopover()
         }
+        w.delegate = self
         w.isReleasedWhenClosed = false
         w.center()
         windows[name] = w
@@ -80,7 +88,7 @@ enum AppWindows {
     static func make(_ name: String, state: AppState, onboardingDone: @escaping () -> Void = {}) -> NSWindow {
         let view: AnyView
         var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
-        var title = "Freefall"
+        var title = "Voice-control-agent"
         switch name {
         case "onboarding":
             view = AnyView(OnboardingView(state: state, finish: onboardingDone))

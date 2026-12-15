@@ -5,7 +5,7 @@ import asyncio
 import queue
 import threading
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .cli import _run_async, build_parser
 from .config import Config
@@ -14,6 +14,7 @@ from .providers import ProviderError
 from .quick_actions import run_action, suggest
 from .routing import vision_probe
 from .safety import KillSwitch
+
 
 class Output:
     def __init__(self):
@@ -58,6 +59,9 @@ class Job:
     live: bool = False
     voice: str = "marin"
     model: str = "gpt-realtime-2.1"
+    pace: str = "Natural"
+    share: queue.Queue = field(default_factory=lambda: queue.Queue(maxsize=1), repr=False)
+    results: queue.Queue = field(default_factory=lambda: queue.Queue(maxsize=1), repr=False)
 
     async def execute(self, output: Output, stop: KillSwitch, muted: threading.Event):
         def emit(kind, value):
@@ -93,7 +97,12 @@ class Job:
             emit("draft", text)
             log("Dictation ready. Review the draft before starting.")
             return "Review draft"
-        if self.kind in ("realtime", "turn"):
+        if self.kind == "mic_check":
+            from .audio.check import check_microphone
+            result = await check_microphone(stop, emit)
+            log(result)
+            return "Mic ready" if result.startswith("Microphone ready.") else "Check mic"
+        if self.kind in ("gpt_live", "realtime", "turn"):
             failed = False
 
             def conversation_event(kind, text):
@@ -102,9 +111,14 @@ class Job:
                     failed = True
                 emit(kind, text)
 
-            if self.kind == "realtime":
+            if self.kind == "gpt_live":
+                from .audio.gpt_live import converse
+                await converse(self.cfg, stop, conversation_event, model=self.model, voice=self.voice,
+                               muted=muted, share=self.share, results=self.results)
+            elif self.kind == "realtime":
                 from .audio.conversation import converse
-                await converse(self.cfg, stop, conversation_event, model=self.model, voice=self.voice, muted=muted)
+                await converse(self.cfg, stop, conversation_event, model=self.model, voice=self.voice,
+                               muted=muted, pace=self.pace, share=self.share)
             else:
                 from .audio.turn_chat import converse
                 await converse(self.cfg, stop, conversation_event, muted=muted)
@@ -144,7 +158,7 @@ class Job:
                 await asyncio.wait({work}, timeout=0.05)
             if not work.done():
                 # Live Windows sessions dismiss their confirmation dialog before cancellation.
-                if self.kind in {"run", "shortcut"}:
+                if self.kind in {"run", "shortcut", "gpt_live"}:
                     await asyncio.wait({work}, timeout=2)
                 return "Stopped"
             return work.result()
@@ -165,7 +179,7 @@ class Job:
         except ProviderError as exc:
             output.write(str(exc) + "\n")
         except Exception as exc:
-            if self.kind in ("dictate", "turn", "realtime"):
+            if self.kind in ("dictate", "turn", "realtime", "gpt_live", "mic_check"):
                 output.write(f"Audio failed ({type(exc).__name__}). Check the microphone, model and credentials.\n")
             else:
                 output.write(f"Request failed ({type(exc).__name__}). Check the provider and model settings.\n")

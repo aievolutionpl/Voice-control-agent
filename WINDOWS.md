@@ -6,7 +6,7 @@ Windows 10 (1607 or later) and Windows 11 x64. Use a normal, unlocked desktop se
 
 1. Download the artifact from a successful [Windows run on main](https://github.com/aievolutionpl/Voice-control-agent/actions/workflows/windows.yml?query=branch%3Amain). GitHub requires sign-in. Extract the download, then extract `Voice-control-agent-Windows-x64.zip`. If you already have the portable ZIP, extract it once.
 2. Keep **Voice-control-agent.exe**, **runtime** and the included files together. The launcher is unsigned. Verify the source before opening it. Follow your organization's application policies.
-3. Open the EXE and choose **Run demo**. This reads one monitor locally and simulates a fixed plan. Try **Team plan** for a local example of a review by two specialists and a supervisor.
+3. Open the EXE. In **Start**, preview Win+E with no screen capture, try a four-second microphone check and choose a connection. You can skip setup and reopen Start any time. For a local screen simulation, use **Task → Demo offline → Run demo**.
 4. Configure a provider in **Models**. **Test vision** uses a generated image for one model request. The answer should identify the color of a rectangle. This checks access and basic image input. It cannot establish that the model will click accurately.
 5. Open an empty document in Notepad. Under **Task**, select that display and type *Type “Hello” in the document and leave it unsaved*. Choose **Preview plan**. The window minimizes while the agent reads your selected screen.
 6. For live input, enable **Allow input once** and click **Run once**. Read the confirmation. Each run starts from the current screen. Verify the target window and keep watching.
@@ -66,18 +66,43 @@ Your server should accept OpenAI Chat Completions messages with text and JPEG da
 
 ### Shortcuts and decision checks
 
-Use **Shortcuts** for Win+D, Alt+Tab, Win+E, Ctrl+T, Ctrl+F or Ctrl+L. Preview shows the exact key combination. Shortcuts go to the foreground desktop. Some require a particular app, such as a browser. An exact phrase in Task also bypasses vision. Dictation may still use a remote speech service.
+**Shortcuts** previews the exact key combination. Keys go to the foreground desktop. Some require a particular app, such as a browser. A matching phrase in Task also bypasses vision. Dictation and live calls may still use a remote speech service.
+
+| Say or type | Windows sends | Say or type | Windows sends |
+| --- | --- | --- | --- |
+| Show desktop | Win+D | Switch window | Alt+Tab |
+| Open File Explorer | Win+E | Open Task View | Win+Tab |
+| Open a new tab | Ctrl+T | Find on page | Ctrl+F |
+| Focus address bar | Ctrl+L | Next tab | Ctrl+Tab |
+| Previous tab | Ctrl+Shift+Tab | Maximize window | Win+Up |
+| Snap window left | Win+Left | Snap window right | Win+Right |
+
+English and Polish phrases are recognized locally, including common polite forms. Complex requests still require a model or manual selection. Check the app that will receive the shortcut before confirming.
 
 For optional Jev assistance, select a provider in **Models**, set **Action checks → TypeSafe Jev** and supply `TYPESAFE_API_KEY` or enter the Jev key. **Shortcuts → Suggest** can send the text to Jev. Nothing runs until you confirm the displayed shortcut. During screen tasks, remote checks may share screenshots. **Agent model** uses structured responses from your selected model. **Local rules** avoids an extra model call. All modes keep local restrictions.
 
 ## Voice
 
-Allow desktop apps to use the microphone in Windows privacy settings. Select the desired input and output devices as system defaults. Use headphones to reduce echo.
+Allow desktop apps to use the microphone in Windows privacy settings. Select the desired input and output devices as system defaults. Use headphones to reduce echo. **Test mic** checks four seconds of input locally. It stores no recording and requires no key.
 
 - **Dictate** waits for one utterance and puts the transcription into the task editor. Review the wording before running.
-- **OpenAI Realtime** streams microphone audio to OpenAI. Choose a voice and a Realtime model. With OpenAI as provider, enter the API key in **Models**. Otherwise use the **Talk** key field or `OPENAI_API_KEY`. Audio and transcription use separate API billing. You can interrupt a reply by speaking.
+- **GPT-Live** uses `gpt-live-1.1`. You can speak during a reply or while a vision model describes a screenshot. Captions arrive as fragments and the app groups them by pauses. Review names, numbers and intended actions in the draft. OpenAI bills the session by duration including muted time.
+- **OpenAI Realtime** streams microphone audio to OpenAI. Choose 2.1 or Mini and a voice. **Natural** uses semantic turn detection. **Fast** uses a 260 ms pause and **Patient** uses 850 ms. These are silence thresholds, not total response times. Audio and transcription are billed separately.
 - **Selected model** transcribes one turn, sends the transcript to the selected model, then speaks its reply with Windows speech synthesis. The microphone pauses during playback. OpenRouter uses its own transcription endpoint. Other providers default to OpenAI transcription.
-- **Mini** keeps the controls on top. **Mute** pauses microphone forwarding. **Stop** ends the conversation. Select **Use proposed task** or **Use last request** to review a draft. A conversation cannot see your screen or trigger desktop actions.
+- **Mini** keeps captions and controls on top. **Mute** pauses microphone forwarding. **Stop** ends the conversation. A matched shortcut gets a dedicated button. Confirm the exact key combination to send it without ending the call. **End & review** stops the call before opening a longer task. You can also choose **Use proposed task** or **Use last request** after Stop.
+
+For either OpenAI voice service, enter the API key in **Talk** or set `OPENAI_API_KEY`. An eligible ChatGPT plan can cover Codex planning. The voice APIs use separate billing. Choosing **OpenAI** as provider shares its key field between Models and Talk. From Demo mode, **Use OpenAI for screen tasks** also sets OpenAI as the vision provider. No screen is sent by that selection.
+
+### Share a single screen image
+
+1. Select your display before the call. For GPT-Live, configure a vision provider in Models first. Auto uses the Balanced profile for a description. A custom vision server must accept image and text input.
+2. During the call, choose **Share screen…**. The app hides its panel, captures the selected monitor once and shows a local preview. The microphone remains in its current state.
+3. Choose **Discard** or press Esc to cancel. The preview also expires after 60 seconds. **Send once** sends the reviewed image to the named recipient. With GPT-Live the vision provider returns text for the conversation. Realtime receives the image directly when the current turn finishes. Selected-model chat has no image sharing.
+4. Screen sharing does not grant mouse or keyboard control. These image requests are billed separately from desktop planning and are outside the OpenRouter planner stop.
+
+### Keyboard controls
+
+With the panel focused, Ctrl+1 through Ctrl+6 switch tabs, Ctrl+M mutes or unmutes, Ctrl+Shift+Space toggles Mini and double Esc ends a call. **Controls → Reduce motion** disables decorative movement while retaining level feedback.
 
 ### Local transcription
 
@@ -87,7 +112,7 @@ Install [whisper.cpp](https://github.com/ggml-org/whisper.cpp) separately with t
 .\whisper-server.exe -m .\ggml-base.bin --host 127.0.0.1 --port 8080
 ```
 
-Enable **Use local whisper.cpp** in **Talk**. This applies to Dictate and Selected model. The app posts WAV audio to `http://127.0.0.1:8080/inference`. To change the port, set `FREEFALL_WHISPER_BASE_URL` to a loopback origin such as `http://127.0.0.1:9000`. Local transcription keeps recorded speech on the device. A remote chat model still receives the transcript. OpenAI Realtime always uses its own cloud audio connection.
+Enable **Use local whisper.cpp** in **Talk**. This applies to Dictate and Selected model. The app posts WAV audio to `http://127.0.0.1:8080/inference`. To change the port, set `FREEFALL_WHISPER_BASE_URL` to a loopback origin such as `http://127.0.0.1:9000`. Local transcription keeps recorded speech on the device. A remote chat model still receives the transcript. GPT-Live and Realtime always use cloud audio.
 
 ## Controls and privacy
 

@@ -21,6 +21,8 @@ public struct SessionConfig {
     public var interruptsOnInput: Bool { interruptOnUserInput ?? (mode != .background) }
     /// Live mode: play the agent's voice (brain -> client PCM). Off for freefall-client.
     public var speakLive = false
+    /// Dedicated conversation connection, with no display or app context.
+    public var voiceOnly = false
     public init() {}
 }
 
@@ -37,9 +39,11 @@ public struct SessionEvents {
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
+    public var stoppedByUser: () -> Void = {}
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
+    public var voicePlaying: (Bool) -> Void = { _ in }
     public var axQuery: (AXQuery, Int, Double) -> Void = { _, _, _ in }  // (query, elements, ms)
     public init() {}
 }
@@ -65,7 +69,7 @@ public final class ClientSession {
     private var generation = UUID()
 
     func backend(for command: WireCommand) -> Executor? {
-        guard !stopped else { return nil }
+        guard !stopped, !config.voiceOnly else { return nil }
         if command.mode == InputMode.dryRun.rawValue { return simulation }
         guard command.mode == config.mode.rawValue,
               config.mode != .drive || config.driveConsent else { return nil }
@@ -77,11 +81,21 @@ public final class ClientSession {
     let work = DispatchQueue(label: "freefall.exec")
     let axWork = DispatchQueue(label: "freefall.ax")
     public private(set) var live: LiveState?
+    private var liveRequested = false
+    public var liveReady: Bool { liveRequested && live?.on == true && !stopped }
+    public var canInterrupt: Bool { tap?.error == nil && tap != nil }
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
     var stateTimer: Timer?
 
     public init(config: SessionConfig, overlay: OverlayController? = nil) {
+        var config = config
+        if config.voiceOnly {
+            config.mode = .dryRun
+            config.driveConsent = false
+            config.captureEnabled = false
+            config.targetApp = nil
+        }
         self.config = config
         self.overlay = overlay
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
@@ -94,8 +108,9 @@ public final class ClientSession {
     public func start() {
         connection.onOpen = { [weak self] in self?.opened() }
         connection.onEvent = { [weak self] in self?.handle($0) }
+        voice.onPlaying = { [weak self] playing in self?.events.voicePlaying(playing) }
         connection.onMedia = { [weak self] m in
-            guard let self, m.kind == .voice, self.config.speakLive, !self.stopped else { return }
+            guard let self, m.kind == .voice, self.config.speakLive, self.liveReady else { return }
             self.voice.play(m.payload)
         }
         connection.onClose = { [weak self] why in
@@ -112,14 +127,18 @@ public final class ClientSession {
         t.onDecision = { [weak self] d, _ in
             DispatchQueue.main.async { self?.userInput(d) }
         }
-        if !t.start() {
+        if config.voiceOnly && !CGPreflightListenEventAccess() {
+            // Microphone-only users can stop from the menu bar without a new prompt.
+            tap = nil
+        } else if !t.start() {
             if config.mode == .drive {
                 events.disconnected("Drive requires Input Monitoring")
                 return
             }
             events.log("input tap unavailable; user takeover detection is off")
+        } else {
+            tap = t
         }
-        tap = t
         connection.connect()
         overlay?.model.onStop = { [weak self] in self?.userStop() }
         overlay?.model.onConfirm = { [weak self] id, ok in
@@ -131,6 +150,10 @@ public final class ClientSession {
     public func close() {
         stopped = true
         connection.onEvent = nil
+        liveRequested = false
+        live = nil
+        connection.onMedia = nil
+        voice.stop()
         connection.onOpen = nil
         connection.onClose = nil
         halt(nack: nil)
@@ -144,8 +167,9 @@ public final class ClientSession {
     }
 
     func opened() {
-        let displays = Displays.all().map(Displays.info)
-        let create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp)
+        let displays = config.voiceOnly ? [] : Displays.all().map(Displays.info)
+        let create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend,
+                                   targetApp: config.targetApp, capabilities: config.voiceOnly ? ["live", "voice.out"] : Freefall.capabilities)
         var data = (try? JSONValue.from(create)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
@@ -153,6 +177,7 @@ public final class ClientSession {
         }
         connection.send(Envelope(type: EventType.sessionCreate, ts: clock.now(), data: data))
         events.log("connected to brain, mode \(config.mode.rawValue)")
+        guard !config.voiceOnly else { return }
         if config.captureEnabled { startCapture() }
         stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
     }
@@ -239,15 +264,28 @@ public final class ClientSession {
 
     /// Start the always-on live session (voice + screen). Audio then goes to
     /// the live model continuously via `sendAudio`; no `endAudio` needed.
-    public func startLive(provider: String? = nil) {
-        stopped = false
-        tap?.resetKillSwitch()
-        send(EventType.liveStart, LiveStart(provider: provider))
+    public func startLive(provider: String? = nil, voice: String? = nil) {
+        guard !liveRequested else { return }
+        if let provider, config.voiceOnly != LiveProviders.voiceOnly(provider) {
+            events.log("Live voice and screen access must match the selected provider.")
+            return
+        }
+        liveRequested = true
+        resumeInput()
+        send(EventType.liveStart, LiveStart(provider: provider, speak: config.speakLive, voice: voice))
+    }
+
+    public func muteLive(_ muted: Bool) {
+        guard liveReady else { return }
+        send(EventType.liveMute, ["muted": muted])
     }
 
     public func stopLive() {
-        send(EventType.liveStop, [String: String]())
+        guard liveRequested else { return }
+        liveRequested = false
+        live = nil
         voice.flush()
+        send(EventType.liveStop, [String: String]())
     }
 
     func answerAX(_ q: AXQuery) {
@@ -327,6 +365,7 @@ public final class ClientSession {
                 events.label(l)
             }
         case EventType.commands:
+            guard !config.voiceOnly else { return }
             if let c = try? env.payload(CommandsEvent.self) {
                 queue += c.cmds.map { var w = $0; if w.frame_seq == nil { w.frame_seq = c.frame_seq }; return w }
                 pump()
@@ -337,6 +376,7 @@ public final class ClientSession {
                 if s.outcome == "block" { overlay?.model.showError(s.reason.map { String($0.prefix(40)) } ?? "Blocked for safety") }
             }
         case EventType.confirmRequest:
+            guard !config.voiceOnly else { return }
             if let r = try? env.payload(ConfirmRequest.self) { confirm(r) }
         case EventType.inkDraw:
             if let i = try? env.payload(InkDraw.self) { ink(i) }
@@ -351,12 +391,16 @@ public final class ClientSession {
                 events.task(t)
             }
         case EventType.axQuery:
+            guard !config.voiceOnly else { return }
             if let q = try? env.payload(AXQuery.self) { answerAX(q) }
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
-                live = l.on ? l : nil
-                if !l.on { voice.flush() }
-                overlay?.model.set(state: l.on ? .listening : .idle)
+                // Ignore late start acknowledgements after a local Stop.
+                guard liveRequested else { return }
+                liveRequested = l.on && l.error == nil
+                live = liveRequested ? l : nil
+                if !liveRequested { voice.flush() }
+                overlay?.model.set(state: liveReady ? .listening : .idle)
                 if let e = l.error { overlay?.model.showError(e) }
                 events.liveState(l)
             }
@@ -495,15 +539,17 @@ public final class ClientSession {
         case .ignore: return
         case .interrupt: halt(nack: .userInput)
         case .killAll:
-            halt(nack: .escape)
-            stopped = true
+            userStop()
             overlay?.model.set(state: .paused, text: "Stopped")
         }
     }
 
     public func userStop() {
         stopped = true
+        liveRequested = false
+        live = nil
         halt(nack: .escape)
+        events.stoppedByUser()
     }
 
     /// Cancel pending work, release held input, tell the brain.

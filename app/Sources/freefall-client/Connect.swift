@@ -28,6 +28,7 @@ enum Connect {
         cfg.flyBeforeActing = args.flags.contains("overlay")
         if let i = args.options["interrupt-on-input"] { cfg.interruptOnUserInput = (i == "yes") }
         cfg.speakLive = args.flags.contains("speak")
+        if let spec = args.options["live-provider"] { cfg.voiceOnly = LiveProviders.voiceOnly(spec) }
         if args.flags.contains("overlay") {
             let o = OverlayController()
             o.show()

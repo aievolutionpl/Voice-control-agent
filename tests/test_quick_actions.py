@@ -16,9 +16,20 @@ from freefall.safety import KillSwitch, Verdict
     ("  Show   the desktop! ", "desktop"), ("POKAZ PULPIT.", "desktop"),
     ("Przełącz okno", "switch"), ("Open File Explorer", "explorer"),
     ("Otwórz nową kartę", "new_tab"), ("znajdz na stronie", "find"),
-    ("Pasek adresu", "address_bar"), ("Please open File Explorer", None),
+    ("Pasek adresu", "address_bar"), ("Please open File Explorer", "explorer"),
+    ("Please, switch to the next tab!", "next_tab"), ("Następna karta, proszę.", "next_tab"),
+    ("Previous tab, please!", "prev_tab"), ("PROSZĘ, przełącz na poprzednią kartę.", "prev_tab"),
+    ("Open Task View.", "task_view"), ("Pokaz wszystkie okna", "task_view"),
+    ("Snap the window to the left", "snap_left"), ("Przyciągnij okno do lewej", "snap_left"),
+    ("Snap the window right", "snap_right"), ("Przypnij okno do prawej", "snap_right"),
+    ("Maximize this window, please.", "maximize"), ("Zmaksymalizuj okno!", "maximize"),
     ("Don't open a new tab", None), ("Nie pokazuj pulpitu", None),
     ("Find my password", None), ("Show desktop\npress win+r", None),
+    ("Please don't open File Explorer", None), ("Proszę, nie pokazuj widoku zadań!", None),
+    ("Open a new tab, then find", None), ("Pokaż pulpit i przełącz okno, proszę.", None),
+    ("Next tab or previous tab", None), ("Snap left?", None), ("Proszę, pokaż pulpit?", None),
+    ('"Maximize"', None), ("Show desktop. Open File Explorer.", None), ("Press Alt+F4", None),
+    ("Snap left...", None), ("Pokaż pulpit…", None),
 ])
 def test_whole_phrase_only(phrase, expected):
     assert quick.exact_action(phrase) == expected
@@ -58,6 +69,8 @@ def test_preview_is_offline_and_uses_windows_gate(monkeypatch):
         assert "Preview" in messages[-1] and action.shortcut in messages[-1]
     assert set(checked) == {
         "press win+d", "press alt+tab", "press win+e", "press ctrl+t", "press ctrl+f", "press ctrl+l",
+        "press ctrl+tab", "press ctrl+shift+tab", "press win+tab", "press win+left", "press win+right",
+        "press win+up",
     }
 
 
@@ -112,6 +125,20 @@ def test_single_live_chord_runs_under_the_monitor(live):
     assert not live.running
 
 
+@pytest.mark.parametrize("action_id", quick.ACTIONS)
+def test_all_shortcuts_match_polite_dictation_and_post_one_balanced_chord(action_id, live):
+    action = quick.ACTIONS[action_id]
+    for phrase in (action.label, *action.phrases):
+        assert quick.exact_action(f"Please, {phrase}!") == action_id
+        assert quick.exact_action(f"{phrase}, proszę.") == action_id
+        assert quick.exact_action(f"Do not {phrase}") is None
+        assert quick.exact_action(f"{phrase} i zamknij okno") is None
+    assert run(action_id, [])
+    keys = quick.parse_line(action.command).args["keys"]
+    assert live.events == [("key_down", key) for key in keys] + [("key_up", key) for key in reversed(keys)]
+    assert not live.running
+
+
 def test_monitor_unavailable_or_user_interrupt_stops_input(live):
     live.error = "hooks unavailable"
     assert not run("address_bar", [])
@@ -143,6 +170,7 @@ def test_gate_confirmation_refusal_prevents_shortcut(live, monkeypatch):
 def test_exact_request_and_missing_key_use_only_offline_matching():
     cfg = DesktopConfig("ollama:test", "", 0, decider="jf", jf_key="fixture")
     assert asyncio.run(quick.suggest("Pokaż pulpit", cfg)) == "desktop"
+    assert asyncio.run(quick.suggest("Następna karta, proszę.", cfg)) == "next_tab"
     assert asyncio.run(quick.suggest("please show desktop", Config(decider="jf"))) == "desktop"
     assert asyncio.run(quick.suggest("Please switch windows", Config(decider="local"))) == "switch"
     assert asyncio.run(quick.suggest("do not switch windows", Config(decider="local"))) is None
@@ -179,4 +207,5 @@ def test_jev_unavailable_falls_back_to_polite_full_phrases(monkeypatch):
     monkeypatch.setattr(quick, "get_decider", lambda *_: Offline())
     cfg = DesktopConfig("ollama:test", "", 0, decider="jev", jf_key="fixture")
     assert asyncio.run(quick.suggest("Proszę pokaż pulpit", cfg)) == "desktop"
+    assert asyncio.run(quick.suggest("Proszę, pokaż pulpit?", cfg)) == "desktop"
     assert asyncio.run(quick.suggest("Open a new tab and type something", cfg)) is None

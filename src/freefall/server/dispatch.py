@@ -57,6 +57,7 @@ class WireGate(SafetyGate):
             confirm=self.ask,
             threshold=cfg.risk_threshold,
             timeout_s=cfg.risk_timeout_s,
+            confirm_every=cfg.confirm_every,
         )
 
         self.held = session.held
@@ -215,7 +216,7 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def raw(self, lines):
+    async def raw(self, lines, *, context="Direct commands"):
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
@@ -227,7 +228,9 @@ class SessionBrain(Brain):
             for c, line in zip(commands, lines)
         ):
             raise ValueError("invalid command batch")
-        self.task = "Direct commands"
+        # Keep textual target descriptions for local risk checks, e.g. a
+        # spoken Delete button that has been resolved to numeric coordinates.
+        self.task = context
         for i, cmd in enumerate(commands, 1):
             t = self.clock.now()
             await self._dispatch(

@@ -21,8 +21,12 @@ class Preferences:
     fps: float = 4.0
     hints: bool = True
     local_stt: bool = False
-    voice_mode: str = "OpenAI Realtime"
+    voice_mode: str = "GPT-Live"
     voice: str = "marin"
+    live_voice: str = "gleam"
+    pace: str = "Natural"
+    guide_done: bool = False
+    reduced_motion: bool = False
     realtime_model: str = "gpt-realtime-2.1"
     always_on_top: bool = False
     remember_history: bool = False
@@ -34,7 +38,8 @@ _CHOICES = {
                  "Anthropic", "Ollama", "LM Studio", "Custom agent"},
     "decider": {"local", "jf", "structured"},
     "profile": {"Auto", "Fast", "Balanced", "Precision", "Custom"},
-    "voice_mode": {"OpenAI Realtime", "Selected model"},
+    "voice_mode": {"GPT-Live", "OpenAI Realtime", "Selected model"},
+    "pace": {"Natural", "Fast", "Patient"},
     "voice": {"marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"},
     "realtime_model": {"gpt-realtime-2.1", "gpt-realtime-2.1-mini"},
 }
@@ -58,7 +63,10 @@ def _validated(data) -> Preferences:
     for field in fields(Preferences):
         key = field.name
         value = data.get(key)
-        if key in _CHOICES:
+        if key == "live_voice":
+            from .audio.gpt_live import VOICES
+            valid = isinstance(value, str) and value in VOICES
+        elif key in _CHOICES:
             valid = isinstance(value, str) and value in _CHOICES[key]
         elif key == "model":
             valid = isinstance(value, str) and _MODEL.fullmatch(value) and not _PRIVATE.search(value)

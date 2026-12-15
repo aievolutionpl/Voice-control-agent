@@ -8,6 +8,48 @@ import Testing
 
 /// Everything here is offline: no screen capture, no microphone, no posted events.
 @Suite struct ClientTests {
+    @MainActor @Test func voiceWaitsForLiveReadyAndStopWinsLateReplies() throws {
+        let s = ClientSession(config: SessionConfig())
+        let ready = Envelope(type: EventType.liveState, ts: 0, data: ["on": true])
+        var stops = 0
+        s.events.stoppedByUser = { stops += 1 }
+        s.startLive(provider: LiveProviders.gpt, voice: "cedar")
+        #expect(!s.liveReady)
+        s.handle(ready)
+        #expect(s.liveReady)
+        s.userInput(.killAll)
+        s.handle(ready)
+        #expect(s.stopped && !s.liveReady && stops == 1)
+        s.startLive(provider: LiveProviders.gptMini)
+        s.stopLive()
+        s.handle(ready)
+        #expect(!s.liveReady)
+        s.startLive(provider: LiveProviders.gpt)
+        s.handle(Envelope(type: EventType.liveState, ts: 0, data: ["on": false, "error": "unavailable"]))
+        #expect(!s.liveReady)
+    }
+
+    @MainActor @Test func voiceOnlyHasNoDesktop() {
+        var config = SessionConfig()
+        config.mode = .drive
+        config.driveConsent = true
+        config.targetApp = "FixtureApp"
+        config.voiceOnly = true
+        let s = ClientSession(config: config)
+        #expect(s.config.mode == .dryRun)
+        s.startLive(provider: LiveProviders.gpt)
+        #expect(s.connection.sentEvents == 0)
+        s.startLive(provider: LiveProviders.gptLive)
+        #expect(s.connection.sentEvents == 1)
+        s.muteLive(true)
+        #expect(s.connection.sentEvents == 1)
+        s.handle(Envelope(type: EventType.liveState, ts: 0, data: ["on": true]))
+        s.muteLive(true)
+        #expect(s.connection.sentEvents == 2)
+        #expect(!s.config.driveConsent && !s.config.captureEnabled && s.config.targetApp == nil)
+        #expect(s.backend(for: WireCommand(cmdID: "test", line: "press a", frameSeq: nil, mode: "drive")) == nil)
+    }
+
     // MARK: Executor, dry-run
 
     @Test func wireModeCannotUpgradeInput() {

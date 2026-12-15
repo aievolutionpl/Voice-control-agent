@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from ..commands import POINTER, Command, parse_line
+from ..decide.local import _fold
 from ..providers.base import Message
 from ..types import Frame
 
@@ -30,6 +31,11 @@ ROLE_WORDS: dict[str, set[str]] = {
     "textbox": TEXT_ROLES,
     "searchbox": TEXT_ROLES,
     "bar": TEXT_ROLES,
+    "pole": TEXT_ROLES,
+    "pasek": TEXT_ROLES,
+    "przycisk": BUTTON_ROLES,
+    "karta": {"AXTab", "AXRadioButton"},
+    "zakladka": {"AXTab", "AXRadioButton"},
     "button": BUTTON_ROLES,
     "link": {"AXLink"},
     "checkbox": {"AXCheckBox"},
@@ -40,6 +46,10 @@ ORDINALS = {
     "first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4,
     "fifth": 5, "5th": 5, "sixth": 6, "6th": 6, "seventh": 7, "eighth": 8, "ninth": 9, "tenth": 10,
     "last": -1,
+    "pierwszy": 1, "pierwsza": 1, "pierwsze": 1,
+    "drugi": 2, "druga": 2, "drugie": 2,
+    "trzeci": 3, "trzecia": 3, "trzecie": 3,
+    "ostatni": -1, "ostatnia": -1, "ostatnie": -1,
 }
 STOP = {"the", "a", "an", "on", "in", "of", "to", "at", "for", "please", "that", "this", "it", "one", "item", "element", "named", "called", "labeled", "with", "list", "page", "screen", "window", "click", "open", "press", "tap"}
 INTERACTIVE = TEXT_ROLES | BUTTON_ROLES | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText"}
@@ -47,7 +57,7 @@ INTERACTIVE = TEXT_ROLES | BUTTON_ROLES | {"AXCell", "AXRow", "AXMenuBarItem", "
 
 def words(text: str) -> list[str]:
     out = []
-    for w in re.findall(r"[a-z0-9]+", text.lower()):
+    for w in re.findall(r"[^\W_]+", _fold(text)):
         out.append(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
     return out
 
@@ -111,8 +121,11 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     if best < threshold:
         return None
     if ordinal is None:
-        s, c = max(scored, key=lambda sc: (sc[0], -sc[1].get("y", 0)))
-        return c, s
+        best_matches = [c for s, c in scored if s == best]
+        if len(best_matches) != 1:
+            # Identical labels across windows need disambiguation.
+            return None
+        return best_matches[0], best
     # Ordinals: among good matches, keep the most common role (rows of
     # results rather than the heading that also says "results"), then count
     # in reading order.
@@ -234,7 +247,7 @@ class Resolver:
             return None
         return usable[options.index(a.choice)] if a.choice in options else None
 
-    async def find(self, target: str, *, wait_s: float = 1.5) -> Found | None:
+    async def find(self, target: str, *, wait_s: float = 0.45) -> Found | None:
         """AX first (retrying briefly: the element may be about to appear),
         then the grounder."""
         t0 = time.perf_counter()
@@ -251,7 +264,7 @@ class Resolver:
                 return self._found(c, "ax", t0, s)
             if time.perf_counter() >= deadline:
                 break
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(min(0.15, max(0, deadline - time.perf_counter())))
         if cands and self.chooser is not None:
             c = await self._choose(target, cands)
             if c is not None:

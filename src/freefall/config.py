@@ -107,7 +107,7 @@ class Config:
 
     # live mode (README: Live mode)
     live_provider: str = "gemini-live:gemini-4-live"
-    grounder: str = "gemini-computer-use:gemini-3.5-flash-lite"  # "" = AX only
+    grounder: str = "auto"  # Gemini fallback for Gemini Live only. "" = AX only.
     live_silence_ms: int = 300  # end-of-speech silence before the live model answers
 
     # storage
