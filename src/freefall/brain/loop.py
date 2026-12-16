@@ -9,6 +9,7 @@ newest frame, held modifiers and confirmed commands.
 from __future__ import annotations
 
 import asyncio
+import queue
 import re
 import sys
 import time
@@ -19,7 +20,17 @@ from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
-from ..commands import MUTATING, NORM1000, Command, LineParser, Rejected, coordinate_space, parse_line
+from ..commands import (
+    MUTATING,
+    NORM1000,
+    OVERLAY_VERBS,
+    WEB_MUTATING,
+    Command,
+    LineParser,
+    Rejected,
+    coordinate_space,
+    parse_line,
+)
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..providers.base import Message, Provider
@@ -56,6 +67,10 @@ class BrainConfig:
     coordinate_space: str = "auto"
     windows_hints: bool = False
     app_profile: str = ""  # Family of the bound Windows process, never a window title.
+    guide_only: bool = False  # Skydive tutor mode: draw guidance only, block OS mutations.
+    action_speed: str = "balanced"  # deliberate | balanced | fast
+    browser_cdp: bool = False
+    cdp_port: int = 9222
 
 
 @dataclass
@@ -120,10 +135,16 @@ class Brain:
         ax_chain: Callable[[float, float], list] | None = None,
         user_idle: Callable[[], float] | None = None,
         pointer=None,
+        on_usage: Callable[[str, int, int, float | None], None] | None = None,
+        on_overlay: Callable[[dict], None] | None = None,
+        browser=None,
     ):
         self.provider = provider
         # Pointer lane for `point "..."` lines; None = not available here.
         self.pointer = pointer
+        self.on_usage = on_usage
+        self.on_overlay = on_overlay
+        self.browser = browser
         self.decider = decider
         self.ring = ring
         self.space = coordinate_space(provider, (config or BrainConfig()).coordinate_space)
@@ -151,6 +172,12 @@ class Brain:
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
+        self._last_mutated_seq: int | None = None
+        self._last_mutated_cmds: list[str] = []
+        self._turn_mutated_cmds: list[str] = []
+        self._steer_q: queue.SimpleQueue[str] = queue.SimpleQueue()
+        self.total_input_tokens = 0
+        self.total_output_tokens = 0
         self.last_point = None  # PointResult of the last `point` line
 
     # ------------------------------------------------------------------ utils
@@ -162,6 +189,93 @@ class Brain:
         """Called from the input monitor (any thread) when the user takes over."""
         self.interrupted.set()
         self._log("interrupt", reason=reason)
+
+    def steer(self, instruction: str) -> None:
+        """Queue a live mid-flight steering directive from the user (thread-safe)."""
+        text = instruction.strip()
+        if text:
+            self._steer_q.put(text)
+            self._log("steer", text=text[:300])
+
+    def _get_browser(self):
+        if self.browser is not None:
+            return self.browser
+        if self.cfg.browser_cdp or self.cfg.app_profile == "Browser":
+            from ..browser_cdp import BrowserController
+            self.browser = BrowserController(self.cfg.cdp_port)
+        return self.browser
+
+    def _emit_overlay(self, cmd: Command, frame: Frame) -> None:
+        if self.on_overlay is None:
+            return
+        d = frame.display
+        meta = (
+            {
+                "origin_x": int(d.x),
+                "origin_y": int(d.y),
+                "display_w": int(d.width_pt * d.scale),
+                "display_h": int(d.height_pt * d.scale),
+            }
+            if d is not None
+            else {}
+        )
+        if cmd.verb == "clear_marks":
+            self.on_overlay({"op": "clear"})
+            return
+        m = Mapping.for_frame(frame)
+        a = cmd.args
+        if cmd.verb == "highlight":
+            gx0, gy0 = m.to_global(a["x"], a["y"])
+            gx1, gy1 = m.to_global(a["x"] + a["w"], a["y"] + a["h"])
+            self.on_overlay({
+                "op": "highlight",
+                "x": round(gx0),
+                "y": round(gy0),
+                "w": max(8, round(gx1 - gx0)),
+                "h": max(8, round(gy1 - gy0)),
+                "text": a.get("text", ""),
+                **meta,
+            })
+        elif cmd.verb == "arrow":
+            gx1, gy1 = m.to_global(a["x1"], a["y1"])
+            gx2, gy2 = m.to_global(a["x2"], a["y2"])
+            self.on_overlay({
+                "op": "arrow",
+                "x1": round(gx1),
+                "y1": round(gy1),
+                "x2": round(gx2),
+                "y2": round(gy2),
+                "text": a.get("text", ""),
+                **meta,
+            })
+        elif cmd.verb == "annotate":
+            gx, gy = m.to_global(a["x"], a["y"])
+            self.on_overlay({
+                "op": "annotate",
+                "x": round(gx),
+                "y": round(gy),
+                "text": a.get("text", ""),
+                **meta,
+            })
+
+    def _emit_click_preview(self, cmd: Command, frame: Frame) -> None:
+        if self.on_overlay is None or cmd.verb not in {"click", "double"}:
+            return
+        if not (self.cfg.dry_run or self.cfg.action_speed == "deliberate"):
+            return
+        d = frame.display
+        gx, gy = Mapping.for_frame(frame).to_global(cmd.args["x"], cmd.args["y"])
+        meta = (
+            {
+                "origin_x": int(d.x),
+                "origin_y": int(d.y),
+                "display_w": int(d.width_pt * d.scale),
+                "display_h": int(d.height_pt * d.scale),
+            }
+            if d is not None
+            else {}
+        )
+        self.on_overlay({"op": "click_preview", "x": round(gx), "y": round(gy), "text": cmd.raw, **meta})
 
     def add_utterance(self, text: str) -> None:
         """Final transcript. If the task started from a partial, upgrade it."""
@@ -246,6 +360,26 @@ class Brain:
                 assessment.cancel()  # each line the pointer returns is gated on its own
             await self._point(cmd, timing, frame)
             return
+        if cmd.verb in OVERLAY_VERBS:
+            if assessment is not None:
+                assessment.cancel()
+            self._emit_overlay(cmd, frame)
+            timing.dispatched_t = self.clock.now()
+            timing.extra["verdict"] = "allow"
+            self.confirmed.append(f"{cmd.as_written} (ok)")
+            self._finish_timing(timing)
+            return
+        if self.cfg.guide_only and (cmd.verb in MUTATING or (cmd.verb == "web" and cmd.args.get("op") in WEB_MUTATING)):
+            if assessment is not None:
+                assessment.cancel()
+            timing.dispatched_t = self.clock.now()
+            timing.extra["verdict"] = "deny"
+            self.confirmed.append(f"{cmd.as_written} (blocked: guide-only mode)")
+            self.feedback.append(
+                "Guide-only mode is active: do not click, type, or mutate; use highlight, arrow, annotate, or say."
+            )
+            self._finish_timing(timing)
+            return
         if cmd.verb == "note":
             self.tasks.note(cmd.args["text"])
         elif cmd.verb == "task":
@@ -280,6 +414,10 @@ class Brain:
         if self.killswitch.stopped or self.interrupted.is_set():
             self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
             return
+        if cmd.verb == "web":
+            await self._dispatch_web(cmd, timing, verdict)
+            return
+        self._emit_click_preview(cmd, frame)
         res = await self.executor.execute(cmd, frame)
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if cmd.verb in MUTATING:
@@ -294,6 +432,39 @@ class Brain:
         if res.error:
             timing.extra["error"] = res.error
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
+        self._finish_timing(timing)
+
+    async def _dispatch_web(self, cmd: Command, timing: ActionTiming, verdict: Verdict) -> None:
+        op = cmd.args["op"]
+        if self.cfg.dry_run and op in WEB_MUTATING:
+            timing.dispatched_t = self.clock.now()
+            status = "ok, simulated" + (", would ask user" if verdict.action == "confirm" else "")
+            self.confirmed.append(f"{cmd.as_written} ({status})")
+            self._report(cmd, [], verdict, timing)
+            self._finish_timing(timing)
+            return
+        browser = self._get_browser()
+        if browser is None:
+            timing.dispatched_t = self.clock.now()
+            timing.extra["error"] = "no_browser_cdp"
+            self.confirmed.append(f"{cmd.as_written} (error: CDP disabled)")
+            self.feedback.append("Browser CDP is unavailable; use click, type, or press ctrl+l.")
+            self._finish_timing(timing)
+            return
+        try:
+            reply = await browser.execute(op, cmd.args)
+            timing.dispatched_t = self.clock.now()
+            if op in WEB_MUTATING:
+                self._last_dispatch_t = timing.dispatched_t
+            self.confirmed.append(f"{cmd.as_written} (ok)")
+            self.feedback.append(reply)
+            self.print(f"  web -> {reply.splitlines()[0][:120]}")
+        except Exception as exc:
+            timing.dispatched_t = self.clock.now()
+            timing.extra["error"] = str(exc)[:200]
+            self.confirmed.append(f"{cmd.as_written} (error: {exc})")
+            self.feedback.append(f"{cmd.as_written} failed: {exc}")
+        self._report(cmd, [], verdict, timing)
         self._finish_timing(timing)
 
     async def _point(self, cmd: Command, timing: ActionTiming, frame: Frame) -> None:
@@ -433,6 +604,23 @@ class Brain:
                     frame, hint = frames[-1], ""
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
+        while not self._steer_q.empty():
+            try:
+                self.feedback.append(f"Live user steering: {self._steer_q.get_nowait()}")
+            except queue.Empty:
+                break
+        browser = self._get_browser()
+        if browser is not None and (self.cfg.app_profile == "Browser" or self.cfg.browser_cdp):
+            try:
+                summary = await asyncio.wait_for(browser.context_summary(), 0.4)
+                if summary:
+                    hint = f"{hint}\n{summary}".strip()
+            except Exception:
+                pass
+        if not self.cfg.dry_run and self._last_mutated_seq is not None and frame.seq == self._last_mutated_seq:
+            self.feedback.append(
+                "No screen change detected after your previous input; verify window focus or use inspect X Y W H before retrying."
+            )
         # feedback clock: this request includes the frames that showed earlier effects
         for t in self.timings:
             if t.app_response_t is not None and t.feedback_t is None and t.extra.get("app_frame_seq", 1 << 30) <= frame.seq:
@@ -458,8 +646,15 @@ class Brain:
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
-        prompt = system_prompt(self.space, pointer=self.pointer is not None, windows=self.cfg.windows,
-                               app_profile=self.cfg.app_profile)
+        prompt = system_prompt(
+            self.space,
+            pointer=self.pointer is not None,
+            windows=self.cfg.windows,
+            app_profile=self.cfg.app_profile,
+            overlay=self.on_overlay is not None,
+            web=bool(self.browser is not None or self.cfg.browser_cdp or self.cfg.app_profile == "Browser"),
+            guide_only=self.cfg.guide_only,
+        )
         # Keep per-frame control bounds out of notes and telemetry.
         messages = [Message("system", prompt), Message("user", f"{hint}\n{context}" if hint else context)]
         self.print(
@@ -472,6 +667,7 @@ class Brain:
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0
         watchers: list[asyncio.Task] = []
+        self._turn_mutated_cmds = []
 
         async def dispatcher() -> None:
             while True:
@@ -482,9 +678,12 @@ class Brain:
                 if self._hold is not None:
                     await self._hold.wait()  # an overlapped step_done may still end the task
                 await self._dispatch(cmd, timing, frame, assessment)
-                if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
+                mutating = cmd.verb in MUTATING or (cmd.verb == "web" and cmd.args.get("op") in WEB_MUTATING)
+                if mutating and timing.extra.get("verdict") != "deny":
                     self._turn_mutated = True
-                if not self.cfg.dry_run and cmd.verb in MUTATING:
+                    if not timing.extra.get("error"):
+                        self._turn_mutated_cmds.append(cmd.raw)
+                if not self.cfg.dry_run and mutating and timing.extra.get("verdict") != "deny":
                     w = asyncio.create_task(self._watch_app_response(timing))
                     watchers.append(w)
                     self._watchers.append(w)
@@ -569,6 +768,15 @@ class Brain:
         ttft = None
         if pt is not None and pt.first_token_at is not None:
             ttft = (pt.first_token_at - pt.request_start) * 1000
+        in_tok = getattr(pt, "input_tokens", None) or 0
+        out_tok = getattr(pt, "output_tokens", None) or 0
+        self.total_input_tokens += in_tok
+        self.total_output_tokens += out_tok
+        if self.on_usage is not None:
+            try:
+                self.on_usage(self.provider.name, in_tok, out_tok, None)
+            except Exception:
+                pass
         self._log(
             "turn_done",
             turn=turn,
@@ -583,6 +791,21 @@ class Brain:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
+        if self._turn_mutated:
+            if (
+                not self.cfg.dry_run
+                and self._last_mutated_seq == frame.seq
+                and self._turn_mutated_cmds
+                and self._turn_mutated_cmds == self._last_mutated_cmds
+            ):
+                self.feedback.append(
+                    "Repeated the exact same actions with no visible change; try a different target, inspect, or say what is blocking."
+                )
+            self._last_mutated_seq = frame.seq
+            self._last_mutated_cmds = list(self._turn_mutated_cmds)
+        else:
+            self._last_mutated_seq = None
+            self._last_mutated_cmds = []
         # App-response watchers keep running into the next turn: they only
         # fill in clocks, and the loop waits for the screen to react itself.
         return n_cmds, stopped
@@ -774,6 +997,8 @@ class Brain:
         released = self.executor.release_all()
         if released:
             self.print(f"released held input: {' '.join(e.describe() for e in released)}")
+        if self.on_overlay is not None:
+            self.on_overlay({"op": "clear_preview"})
         result.timings = self.timings
         for t in self.timings:
             self._log("timing", **t.to_dict())

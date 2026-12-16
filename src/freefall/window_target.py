@@ -194,3 +194,48 @@ def focus_display(target: WindowTarget, display_index: int) -> DisplayGeometry:
         if on_display(target, display) and matches(target):
             return display
     raise ValueError("The selected window is not on this display. Check the window and display selection.")
+
+
+def target_rects(target: WindowTarget) -> list[tuple[int, int, int, int]]:
+    """Return physical desktop rects (x, y, w, h) for `target` and its visible owned dialogs.
+
+    Fails closed ([]) if the window is unavailable, minimized, or cannot be queried.
+    """
+    try:
+        import win32gui as gui
+    except ImportError:
+        return []
+    try:
+        if not _available(gui, target) or gui.IsIconic(target.hwnd) or _cloaked(target.hwnd):
+            return []
+        rects: list[tuple[int, int, int, int]] = []
+
+        def add_rect(hwnd: int) -> None:
+            left, top, right, bottom = gui.GetWindowRect(hwnd)
+            if right > left and bottom > top:
+                rects.append((int(left), int(top), int(right - left), int(bottom - top)))
+
+        add_rect(target.hwnd)
+
+        def visit(hwnd: int, _data) -> bool:
+            try:
+                if hwnd == target.hwnd:
+                    return True
+                if not gui.IsWindowVisible(hwnd) or gui.IsIconic(hwnd) or _cloaked(hwnd):
+                    return True
+                if _pid(hwnd) != target.pid:
+                    return True
+                # Include owned popups/dialogs belonging to the selected window.
+                if gui.GetAncestor(hwnd, 3) == target.hwnd:
+                    add_rect(hwnd)
+            except Exception:
+                pass
+            return True
+
+        try:
+            gui.EnumWindows(visit, None)
+        except Exception:
+            pass
+        return rects
+    except Exception:
+        return []

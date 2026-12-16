@@ -20,6 +20,8 @@ from .work_session import WorkSlot, stop_phrase
 class Output:
     def __init__(self):
         self.events = queue.SimpleQueue()
+        self._lock = threading.Lock()
+        self._brain = None
 
     def write(self, text):
         # Keep the plan visible. Full diagnostics remain available in the CLI.
@@ -27,6 +29,23 @@ class Output:
         if line.startswith(("  gate: allow", "  would post:", "  posted:", "step_done ", "turn ", "say: ")):
             return
         self.events.put(("log", line))
+
+    def record_usage(self, model: str, input_tokens: int, output_tokens: int, reported_usd: float | None = None) -> None:
+        self.events.put(("usage", (model, input_tokens, output_tokens, reported_usd)))
+
+    def emit_overlay(self, event: dict) -> None:
+        self.events.put(("overlay", event))
+
+    def set_brain(self, brain) -> None:
+        with self._lock:
+            self._brain = brain
+
+    def steer(self, text: str) -> bool:
+        with self._lock:
+            if self._brain is None:
+                return False
+            self._brain.steer(text)
+            return True
 
     def flush(self):
         pass

@@ -72,6 +72,7 @@ class Config:
     ring_size: int = 8
     display: int = 0  # 0 = display under the cursor, else CGDirectDisplayID index (1-based)
     exclude_bundle_ids: list[str] = field(default_factory=list)
+    window_mask: bool = True  # mask pixels outside a selected Windows target window
 
     # brain
     max_turns: int = 6
@@ -80,6 +81,10 @@ class Config:
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
+    action_speed: str = "balanced"  # deliberate | balanced | fast
+    guide_only: bool = False  # Skydive tutor mode: overlay marks only, no OS mutations
+    browser_cdp: bool = True  # use Chrome/Edge CDP on loopback when available
+    cdp_port: int = 9222
 
     # safety
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation

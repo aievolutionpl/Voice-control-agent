@@ -69,7 +69,21 @@ SCROLL_PX_PER_LINE = 40
 TYPE_CHUNK = 20  # CGEventKeyboardSetUnicodeString handles up to 20 UTF-16 units
 
 
-def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState, *, windows: bool = False) -> list[OSEvent]:
+_DRAG_PROFILE = {
+    "fast": (4, 4, 20),
+    "balanced": (8, 12, 50),
+    "deliberate": (12, 24, 100),
+}
+
+
+def plan_events(
+    cmd: Command,
+    mapping: Mapping | None,
+    held: HeldState,
+    *,
+    windows: bool = False,
+    action_speed: str = "balanced",
+) -> list[OSEvent]:
     """Translate one command. Mutates `held` for hold/release."""
     a = cmd.args
     f = held.flags
@@ -100,11 +114,11 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState, *, windo
     if v == "drag":
         x1, y1 = mapping.to_global(a["x1"], a["y1"])
         x2, y2 = mapping.to_global(a["x2"], a["y2"])
-        evs = [OSEvent("mouse_move", x1, y1, flags=f), OSEvent("mouse_down", x1, y1, flags=f), OSEvent("sleep", ms=50)]
-        steps = 8
+        steps, step_ms, start_ms = _DRAG_PROFILE.get(action_speed.lower(), _DRAG_PROFILE["balanced"])
+        evs = [OSEvent("mouse_move", x1, y1, flags=f), OSEvent("mouse_down", x1, y1, flags=f), OSEvent("sleep", ms=start_ms)]
         for i in range(1, steps + 1):
             evs.append(OSEvent("mouse_drag", x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps, flags=f))
-            evs.append(OSEvent("sleep", ms=12))
+            evs.append(OSEvent("sleep", ms=step_ms))
         evs.append(OSEvent("mouse_up", x2, y2, flags=f))
         return evs
 

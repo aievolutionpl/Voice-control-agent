@@ -25,8 +25,18 @@ class ExecResult:
     error: str | None = None
 
 
+_STEP_DELAY = {"fast": 0.004, "balanced": 0.015, "deliberate": 0.12}
+
+
 class Executor:
-    def __init__(self, backend, clock: SessionClock, killswitch: KillSwitch | None = None, live: bool = False):
+    def __init__(
+        self,
+        backend,
+        clock: SessionClock,
+        killswitch: KillSwitch | None = None,
+        live: bool = False,
+        action_speed: str = "balanced",
+    ):
         name = getattr(backend, "name", None)
         if not live and name in ("windows", "quartz"):
             raise ValueError("native input backends require live=True")
@@ -34,6 +44,7 @@ class Executor:
         self.clock = clock
         self.killswitch = killswitch or KillSwitch()
         self.live = live
+        self.action_speed = action_speed.lower() if action_speed.lower() in _STEP_DELAY else "balanced"
         self.windows = name == "windows" or (not live and sys.platform == "win32")
         self.held = HeldState()
 
@@ -44,7 +55,9 @@ class Executor:
             return res
         try:
             mapping = Mapping.for_frame(frame) if frame is not None else None
-            res.events = plan_events(cmd, mapping, deepcopy(self.held), windows=self.windows)
+            res.events = plan_events(
+                cmd, mapping, deepcopy(self.held), windows=self.windows, action_speed=self.action_speed
+            )
         except Exception as exc:
             res.error = str(exc)
             if self.live:
@@ -65,6 +78,7 @@ class Executor:
         prev: OSEvent | None = None
         typing = self.live and self.windows and res.command.verb == "type"
         target = None
+        pause = _STEP_DELAY.get(self.action_speed, 0.015)
         for ev in res.events:
             if self.killswitch.stopped:
                 res.error = "stopped by kill switch"
@@ -74,9 +88,9 @@ class Executor:
                 continue
             if self.live and prev is not None:
                 if prev.kind == "mouse_move" and ev.kind in {"mouse_down", "scroll"}:
-                    await asyncio.sleep(0.015)  # let the target see hover
+                    await asyncio.sleep(pause)  # let the target see hover
                 if typing and prev.kind == "key_up":
-                    await asyncio.sleep(0.015)  # Return or Tab may switch windows
+                    await asyncio.sleep(min(pause, 0.04))  # Return or Tab may switch windows
             if typing and ev.kind != "key_up":
                 window = self.backend.text_target()
                 if target is not None and window != target:

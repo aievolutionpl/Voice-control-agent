@@ -127,3 +127,28 @@ class TaskStore:
             if t.status != "done":
                 lines.append(f"#{t.id} [{t.status}] {t.title}")
         return "\n".join(lines) if lines else "none"
+
+    def recent_runs(self, limit: int = 30) -> list[dict]:
+        """Return newest tasks with their notes and timestamps for UI history."""
+        rows = self.db.execute(
+            "SELECT id, title, status, created, updated FROM tasks ORDER BY updated DESC, id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        out = []
+        for tid, title, status, created, updated in rows:
+            notes = self.notes(tid, limit=5)
+            out.append({
+                "id": tid,
+                "title": title,
+                "status": status,
+                "created": created,
+                "updated": updated,
+                "notes": notes,
+            })
+        return out
+
+    def clear_all(self) -> None:
+        self.db.execute("DELETE FROM notes")
+        self.db.execute("DELETE FROM history")
+        self.db.execute("DELETE FROM tasks")
+        self.db.commit()

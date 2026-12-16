@@ -52,9 +52,15 @@ def _config_from_args(args) -> Config:
             apply_profile(cfg, getattr(args, "text", "") or "", args.profile)
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
-    for name in ("windows_hints", "confirm_every"):
+    for name in ("windows_hints", "confirm_every", "guide_only"):
         if getattr(args, name, False):
             setattr(cfg, name, True)
+    if getattr(args, "no_window_mask", False):
+        cfg.window_mask = False
+    if getattr(args, "speed", None):
+        cfg.action_speed = args.speed
+    if getattr(args, "cdp_port", None):
+        cfg.cdp_port = args.cdp_port
     return cfg
 
 
@@ -389,15 +395,21 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
 
     target = getattr(cfg, "window_target", None)
     profile = ""
+    mask_rects = None
     try:
         if target is not None:
             from .app_profiles import family_for
-            from .window_target import focus_display
+            from .window_target import focus_display, target_rects
             if not windows:
                 raise ValueError("Window selection requires Windows.")
             display = focus_display(target, cfg.display)
             profile = family_for(target.exe)
-            out(f"Focused window · {profile} / full display capture")
+            use_mask = bool(getattr(cfg, "window_mask", True))
+            if use_mask:
+                mask_rects = lambda t=target: target_rects(t)
+                out(f"Focused window · {profile} / masked window capture")
+            else:
+                out(f"Focused window · {profile} / full display capture")
         else:
             display = pick_display(cfg.display)
         backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
@@ -409,6 +421,7 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
         backend, display, clock, ring, fps=cfg.fps, max_edge=cfg.max_edge, jpeg_quality=cfg.jpeg_quality,
         gate=ChangeGate(cfg.change_threshold, cfg.heartbeat_s),
         boost_after_action=windows and live and output is not None and args.fps is None,
+        mask_rects=mask_rects,
     )
     cadence = "baseline" if capturer.boost_after_action else "max"
     out(f"capture: {backend.name} display {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} pt "
@@ -426,7 +439,8 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
     if live:
         exec_backend = WindowsBackend(target=target) if target is not None else (
             WindowsBackend() if windows else QuartzBackend())
-    executor = Executor(exec_backend, clock, killswitch, live=live)
+    executor = Executor(exec_backend, clock, killswitch, live=live,
+                        action_speed=getattr(cfg, "action_speed", "balanced"))
     gate = SafetyGate(decider, threshold=cfg.risk_threshold, timeout_s=cfg.risk_timeout_s, mode=cfg.risk_check,
                       confirm=win.confirm if win else terminal_confirm, live=live, windows=windows,
                       confirm_every=cfg.confirm_every)
@@ -438,11 +452,17 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
         provider=provider, decider=decider, ring=ring, executor=executor, gate=gate, clock=clock,
         telemetry=tele, tasks=tasks, killswitch=killswitch, printer=out, cursor=cursor_position,
         ax_chain=None if windows else element_chain,
+        on_usage=getattr(output, "record_usage", None),
+        on_overlay=getattr(output, "emit_overlay", None),
         config=BrainConfig(max_turns=cfg.max_turns, max_seconds=cfg.max_seconds, max_tokens=cfg.max_tokens,
                            frames_per_turn=cfg.frames_per_turn, app_response_timeout_s=cfg.app_response_timeout_s,
                            coordinate_space=cfg.coordinate_space,
                            windows=windows, windows_hints=windows and cfg.windows_hints, app_profile=profile,
-                           dry_run=not live, show_events=not args.quiet),
+                           dry_run=not live, show_events=not args.quiet,
+                           guide_only=getattr(cfg, "guide_only", False),
+                           action_speed=getattr(cfg, "action_speed", "balanced"),
+                           browser_cdp=getattr(cfg, "browser_cdp", True),
+                           cdp_port=getattr(cfg, "cdp_port", 9222)),
     )
 
     monitor = None
@@ -476,6 +496,8 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
 
     task_text = args.text
     voice_task = None
+    if hasattr(output, "set_brain"):
+        output.set_brain(brain)
     try:
         if args.voice or args.voice_file:
             task_text = await _voice_start(args, cfg, decider, brain, out)
@@ -516,6 +538,8 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
         killswitch.trigger("Ctrl+C")
         raise
     finally:
+        if hasattr(output, "set_brain"):
+            output.set_brain(None)
         executor.release_all()
         if watcher:
             watcher.cancel()
@@ -524,6 +548,11 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
             await asyncio.gather(voice_task, return_exceptions=True)
     if hasattr(provider, "usage_summary"):
         out(provider.usage_summary())
+    if getattr(provider, "_priced", 0) > 0 and hasattr(output, "record_usage"):
+        try:
+            output.record_usage(provider.name, 0, 0, float(provider._cost))
+        except Exception:
+            pass
     if result.status == "unverified":
         out(f"result: unverified after {result.turns} turn(s), {result.commands} command(s); "
             f"model claimed: {result.summary}")
@@ -712,6 +741,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="select a model within your provider (default keeps the configured ID)")
     r.add_argument("--windows-hints", action="store_true", help="include foreground control bounds on Windows")
     r.add_argument("--confirm-every", action="store_true", help="ask before each Windows action")
+    r.add_argument("--no-window-mask", action="store_true", help="send full monitor even when a target window is selected")
+    r.add_argument("--guide-only", action="store_true", help="Tutor mode: draw screen guidance only, block input")
+    r.add_argument("--speed", choices=("deliberate", "balanced", "fast"), help="action speed for mouse and drag")
+    r.add_argument("--cdp-port", type=int, help="Chrome/Edge DevTools loopback port (default 9222)")
     r.add_argument("--text", help="task text")
     r.add_argument("--voice", action="store_true", help="listen on the microphone")
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")

@@ -3,9 +3,48 @@ from __future__ import annotations
 
 import io
 
-from PIL import Image, ImageChops, ImageStat
+from PIL import Image, ImageChops, ImageDraw, ImageStat
+
+from ..types import DisplayGeometry
 
 THUMB = (96, 60)
+
+
+def mask_to_rects(
+    img: Image.Image,
+    display: DisplayGeometry | None,
+    rects: list[tuple[int, int, int, int]],
+    pad: int = 2,
+) -> Image.Image:
+    """Black out pixels outside `rects` (physical desktop x, y, w, h) while preserving geometry.
+
+    Fails closed: an empty `rects` list returns an all-black image of the same size.
+    """
+    rgb = img if img.mode == "RGB" else img.convert("RGB")
+    if not rects or display is None or display.width_pt <= 0 or display.height_pt <= 0:
+        return Image.new("RGB", rgb.size, (0, 0, 0))
+    phys_w = display.width_pt * display.scale
+    phys_h = display.height_pt * display.scale
+    sx = rgb.width / phys_w
+    sy = rgb.height / phys_h
+    mask = Image.new("L", rgb.size, 0)
+    draw = ImageDraw.Draw(mask)
+    any_box = False
+    for rx, ry, rw, rh in rects:
+        if rw <= 0 or rh <= 0:
+            continue
+        x0 = max(0, int((rx - display.x) * sx) - pad)
+        y0 = max(0, int((ry - display.y) * sy) - pad)
+        x1 = min(rgb.width, int((rx + rw - display.x) * sx + 0.999) + pad)
+        y1 = min(rgb.height, int((ry + rh - display.y) * sy + 0.999) + pad)
+        if x1 > x0 and y1 > y0:
+            draw.rectangle((x0, y0, x1 - 1, y1 - 1), fill=255)
+            any_box = True
+    if not any_box:
+        return Image.new("RGB", rgb.size, (0, 0, 0))
+    out = Image.new("RGB", rgb.size, (0, 0, 0))
+    out.paste(rgb, mask=mask)
+    return out
 
 
 def fit_size(width: int, height: int, max_edge: int) -> tuple[int, int]:

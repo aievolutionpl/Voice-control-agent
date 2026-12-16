@@ -107,7 +107,9 @@ class CallControls:
             except ValueError as exc:
                 messagebox.showinfo("Vision model required", str(exc))
                 return
-        self._hide(job, lambda: (capture_once(job.cfg.display, job.cfg.max_edge), cfg), "snapshot")
+        target = getattr(desk.workspace, "target", None)
+        mask = bool(getattr(desk, "mask_windows", None) and desk.mask_windows.get())
+        self._hide(job, lambda: (capture_once(job.cfg.display, job.cfg.max_edge, target=target, mask=mask), cfg), "snapshot")
 
     def receive(self, event, job, payload):
         if job is not self.active or not self.current(job):

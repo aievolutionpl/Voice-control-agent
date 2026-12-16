@@ -26,7 +26,7 @@ class Snapshot:
     display: int
 
 
-def capture_once(index: int, edge: int) -> Snapshot:
+def capture_once(index: int, edge: int, *, target=None, mask: bool = False) -> Snapshot:
     """Resolve and capture on one thread. Never save the frame to disk."""
     from .capture.backends import make_backend
     from .capture.displays import pick_display
@@ -35,6 +35,11 @@ def capture_once(index: int, edge: int) -> Snapshot:
     backend = make_backend("mss")
     try:
         image = backend.grab(display, min(edge, 1600))
+        if target is not None and mask:
+            from .capture.gate import mask_to_rects
+            from .window_target import target_rects
+
+            image = mask_to_rects(image, display, target_rects(target))
         buf = io.BytesIO()
         image.save(buf, "JPEG", quality=82)
         return Snapshot(buf.getvalue(), image.width, image.height, display.display_id)

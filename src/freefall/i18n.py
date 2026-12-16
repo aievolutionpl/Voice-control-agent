@@ -1,0 +1,83 @@
+"""Lightweight EN/PL UI translations for the Windows desktop interface."""
+from __future__ import annotations
+
+LANGUAGES = {"English": "en", "Polski": "pl"}
+LANGUAGE_NAMES = {v: k for k, v in LANGUAGES.items()}
+
+_STRINGS: dict[str, dict[str, str]] = {
+    "en": {
+        "nav.Start": "Start",
+        "nav.Task": "Task",
+        "nav.Shortcuts": "Shortcuts",
+        "nav.Talk": "Talk",
+        "nav.Models": "Models",
+        "nav.Controls": "Controls",
+        "btn.mini": "Mini",
+        "btn.expand": "Expand",
+        "btn.stop": "Stop",
+        "btn.dictate": "Dictate",
+        "btn.dictate_local": "Dictate locally",
+        "btn.history": "History…",
+        "btn.workflows": "Manage workflows…",
+        "btn.save": "Save settings",
+        "btn.clear_history": "Clear history",
+        "btn.clear_keys": "Clear saved keys",
+        "btn.team": "Team plan",
+        "btn.run_demo": "Run demo",
+        "btn.run_once": "Run once",
+        "btn.preview": "Preview plan",
+        "lbl.what": "What should I do?",
+        "lbl.activity": "Activity",
+        "lbl.esc": "Esc twice stops desktop actions",
+        "lbl.allow_once": "Allow input once",
+        "lbl.provider": "Provider",
+        "lbl.display": "Display",
+        "chk.mask": "Mask other windows when a specific window is selected (privacy)",
+        "chk.hotkeys": "Enable global hotkeys (Ctrl+Alt+D dictate, Ctrl+Alt+M mute, Ctrl+Alt+Space mini)",
+        "chk.keys": "Save API keys securely in Windows Credential Manager",
+        "lbl.language": "Interface language",
+        "btn.hud": "Skydive HUD",
+        "btn.browser": "AI Browser",
+        "chk.guide": "Guide only (Tutor)",
+    },
+    "pl": {
+        "nav.Start": "Start",
+        "nav.Task": "Zadanie",
+        "nav.Shortcuts": "Skróty",
+        "nav.Talk": "Rozmowa",
+        "nav.Models": "Modele",
+        "nav.Controls": "Opcje",
+        "btn.mini": "Mini",
+        "btn.expand": "Rozwiń",
+        "btn.stop": "Stop",
+        "btn.dictate": "Dyktuj",
+        "btn.dictate_local": "Dyktuj lokalnie",
+        "btn.history": "Historia…",
+        "btn.workflows": "Zarządzaj akcjami…",
+        "btn.save": "Zapisz ustawienia",
+        "btn.clear_history": "Wyczyść historię",
+        "btn.clear_keys": "Usuń zapisane klucze",
+        "btn.team": "Plan zespołu",
+        "btn.run_demo": "Uruchom demo",
+        "btn.run_once": "Wykonaj raz",
+        "btn.preview": "Podgląd planu",
+        "lbl.what": "Co mam zrobić?",
+        "lbl.activity": "Aktywność",
+        "lbl.esc": "Podwójny Esc zatrzymuje akcje",
+        "lbl.allow_once": "Zezwól na wejście raz",
+        "lbl.provider": "Dostawca",
+        "lbl.display": "Ekran",
+        "chk.mask": "Maskuj inne okna, gdy wybrano konkretne okno (prywatność)",
+        "chk.hotkeys": "Globalne skróty (Ctrl+Alt+D dyktowanie, Ctrl+Alt+M wyciszenie, Ctrl+Alt+Spacja mini)",
+        "chk.keys": "Zapisuj klucze API bezpiecznie w Menedżerze poświadczeń Windows",
+        "lbl.language": "Język interfejsu",
+        "btn.hud": "Skydive HUD",
+        "btn.browser": "Przeglądarka AI",
+        "chk.guide": "Tylko wskazówki (Tutor)",
+    },
+}
+
+
+def tr(lang: str, key: str, default: str = "") -> str:
+    table = _STRINGS.get(lang, _STRINGS["en"])
+    return table.get(key) or _STRINGS["en"].get(key) or default or key

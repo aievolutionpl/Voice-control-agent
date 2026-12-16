@@ -19,7 +19,7 @@ import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable
 
-from ..commands import Command
+from ..commands import WEB_MUTATING, Command
 from ..decide import base as q
 from ..decide.base import Answer, Decider
 from ..decide.local import LocalDecider
@@ -106,6 +106,16 @@ class SafetyGate:
             DENY_TEXT.search(cmd.args["text"]) or (self.windows and WINDOWS_DENY_TEXT.search(cmd.args["text"]))
         ):
             return Verdict("deny", "dangerous shell text")
+        if cmd.verb == "web":
+            op = cmd.args.get("op", "")
+            if op == "fill" and (
+                DENY_TEXT.search(cmd.args.get("text", ""))
+                or (self.windows and WINDOWS_DENY_TEXT.search(cmd.args.get("text", "")))
+            ):
+                return Verdict("deny", "dangerous shell text")
+            if op == "close_tab":
+                return Verdict("confirm", "closing browser tab")
+            return None
         if self.windows:
             # A native confirmation dialog moves focus and the pointer. Never
             # open it with a synthetic modifier or mouse button still held.
@@ -131,6 +141,8 @@ class SafetyGate:
     def needs_risk_check(self, cmd: Command) -> bool:
         if self.mode != "off" and cmd.verb == "hold" and cmd.args.get("key") == "mouse":
             return True  # a button press, same risk as a click
+        if cmd.verb == "web":
+            return self.mode != "off" and cmd.args.get("op") in WEB_MUTATING
         if self.mode == "off" or cmd.verb not in CHECK_VERBS:
             return False
         if cmd.verb == "press":
@@ -172,7 +184,8 @@ class SafetyGate:
         v = self.rule_check(cmd)
         if v is not None and v.action == "deny":
             return v
-        if self.confirm_every and v is None and cmd.verb in CHECK_VERBS | {"move", "scroll", "hold"}:
+        web_mut = cmd.verb == "web" and cmd.args.get("op") in WEB_MUTATING
+        if self.confirm_every and v is None and (cmd.verb in CHECK_VERBS | {"move", "scroll", "hold"} or web_mut):
             return Verdict("confirm", "manual approval for each action")
         if v is None and self.needs_risk_check(cmd):
             score, ms, backend = await self.risk(cmd, frame, context)

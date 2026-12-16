@@ -12,19 +12,28 @@ from tkinter.scrolledtext import ScrolledText
 
 from PIL import Image, ImageTk
 
+from .app_profiles import family_for
 from .audio.conversation import MODELS as REALTIME_MODELS, VOICES
 from .audio.gpt_live import MODEL as GPT_LIVE, VOICES as LIVE_VOICES
+from .browser_cdp import BrowserError, launch_debug_browser
 from .call_controls import CHAT, CallControls
 from .cli import _vendor_has_key
 from .config import split_spec
 from .connections import DECIDERS, DesktopConfig
+from .custom_profiles import custom_shortcut_for
 from .desktop_jobs import Job, Output
+from .hotkeys import GlobalHotkeys
+from .i18n import LANGUAGE_NAMES, LANGUAGES, tr
+from .keystore import clear_all_secrets, is_supported as keystore_supported, load_secret, save_secret
+from .overlay import ScreenOverlay, SkydiveHUD
 from .preferences import Preferences, clear_history, load_preferences, recent_tasks, remember_task, save_preferences
-from .quick_actions import ACTIONS, exact_action, window_action
+from .quick_actions import ACTIONS, QuickAction, exact_action, window_action
 from .routing import PRESETS, PROFILES, PROVIDERS, apply_profile, profiles_for, select_model
-from .workspace_ui import Workspace
 from .safety import KillSwitch
 from .signal_view import Signal
+from .ui_dialogs import open_history_dialog, open_workflows_dialog
+from .usage import SessionUsage
+from .workspace_ui import Workspace
 
 INK, BLUE, MUTED, BG, LINE = "#132544", "#2256cc", "#485c79", "#f4f7fc", "#c5d1e5"
 DARK, CYAN, RED = "#10213b", "#60ebdd", "#ae2342"
@@ -106,6 +115,10 @@ class Desktop:
         self.last_phrase = self.last_proposal = ""
         self.shortcut_id = "explorer"
         self.page = ""
+        self.usage = SessionUsage()
+        self.hotkeys: GlobalHotkeys | None = None
+        self.overlay = ScreenOverlay(root)
+        self.hud = SkydiveHUD(self)
         p = load_preferences()
         self.prefs = p
         self.status = tk.StringVar(value="Ready")
@@ -120,6 +133,14 @@ class Desktop:
         self.hints = tk.BooleanVar(value=p.hints)
         self.confirm = tk.BooleanVar(value=p.confirm_every)
         self.history = tk.BooleanVar(value=p.remember_history)
+        self.mask_windows = tk.BooleanVar(value=p.mask_other_windows)
+        self.remember_keys = tk.BooleanVar(value=p.remember_keys)
+        self.global_hotkeys = tk.BooleanVar(value=p.global_hotkeys)
+        self.language_name = tk.StringVar(value=LANGUAGE_NAMES.get(p.language, "English"))
+        self.action_speed = tk.StringVar(value=p.action_speed.title())
+        self.guide_only = tk.BooleanVar(value=p.guide_only)
+        self.cdp_port_var = tk.StringVar(value=str(p.cdp_port))
+        self.usage_text = tk.StringVar(value="")
         self.local_stt = tk.BooleanVar(value=p.local_stt)
         self.voice = tk.StringVar(value=p.voice)
         self.live_voice = tk.StringVar(value=p.live_voice)
@@ -151,10 +172,13 @@ class Desktop:
         self._activity()
         self._mini()
         self.screens.current(min(p.display, len(self.screens["values"]) - 1))
+        self._load_saved_keys()
         self.show("Task" if p.guide_done else "Start")
         self.select(initial=True)
         self.pick_shortcut("explorer")
         self.root.attributes("-topmost", self.pin.get())
+        self.apply_hotkeys()
+        self.apply_language()
         for number, name in enumerate(TABS, 1):
             root.bind(f"<Control-Key-{number}>", lambda _, page=name: self.open_page(page))
         root.bind("<Control-m>", lambda _: self.mute.invoke())
@@ -172,6 +196,9 @@ class Desktop:
         self.fold = tk.Button(header, text="Mini", command=self.toggle_mini, bg="#243c60", fg="white",
                               activebackground=BLUE, activeforeground="white", relief="flat", bd=0, padx=10, pady=4)
         self.fold.pack(side="right")
+        self.hud_btn = tk.Button(header, text="Skydive HUD", command=self.hud.toggle, bg="#1d3557", fg=CYAN,
+                                 activebackground=BLUE, activeforeground="white", relief="flat", bd=0, padx=10, pady=4)
+        self.hud_btn.pack(side="right", padx=(0, 6))
         tk.Label(header, textvariable=self.status, font=("Segoe UI", 9, "bold"),
                  fg=CYAN, bg=DARK).pack(side="right", padx=10)
         self.nav = tk.Frame(self.root, bg="white")
@@ -260,13 +287,17 @@ class Desktop:
         self.screens = field(r, "Display", self.display, self.screen_names(), 18)
         self.mic = button(r, "Dictate", lambda: self.start("dictate"))
         self.mic.pack(side="right", anchor="s", padx=(0, 8))
-        self.workspace = Workspace(page, self.model_changed, self.set_task)
+        self.workspace = Workspace(page, self.model_changed, self.set_task,
+                                   on_manage=lambda: open_workflows_dialog(self))
         self.workspace.pack(fill="x", padx=(0, 8), pady=3)
         r = row(page, 3)
-        label(r, "What should I do?").pack(side="left")
+        self.what_label = label(r, "What should I do?")
+        self.what_label.pack(side="left")
         self.recent = combo(r, tk.StringVar(), [], 21)
         self.recent.bind("<<ComboboxSelected>>", lambda _: self.set_task(self.recent.get()))
         self.load_history()
+        self.browser_btn = button(r, "AI Browser", self.launch_browser)
+        self.browser_btn.pack(side="right", padx=(6, 8))
         self.task = tk.Text(page, height=3, width=54, font=("Segoe UI", 12), wrap="word", padx=12, pady=8,
                             relief="flat", highlightthickness=1, highlightbackground=LINE, foreground=INK,
                             highlightcolor=BLUE, undo=True)
@@ -277,6 +308,11 @@ class Desktop:
         r = row(page, 9)
         self.control = ttk.Checkbutton(r, text="Allow input once", variable=self.live, command=self.update_mode)
         self.control.pack(side="left")
+        self.guide_chk = ttk.Checkbutton(r, text="Guide only (Tutor)", variable=self.guide_only,
+                                         command=self.update_mode)
+        self.guide_chk.pack(side="left", padx=(8, 0))
+        self.history_btn = button(r, "History…", lambda: open_history_dialog(self))
+        self.history_btn.pack(side="left", padx=8)
         self.run = button(r, "Run demo", self.start, "Primary.")
         self.run.pack(side="right", padx=(6, 8))
         self.team = button(r, "Team plan", lambda: self.start("team"))
@@ -367,10 +403,19 @@ class Desktop:
         self.address = field(self.address_row, "Trusted API base URL  ·  e.g. http://localhost:8000/v1", self.endpoint, width=36)
         self.model_note = label(page, mini=True, wraplength=540)
         self.model_note.pack(anchor="w", pady=6)
+        self.save_keys_chk = ttk.Checkbutton(
+            page,
+            text="Save API keys securely in Windows Credential Manager",
+            variable=self.remember_keys,
+        )
+        self.save_keys_chk.pack(anchor="w")
         r = row(page)
         self.probe = button(r, "Test vision", lambda: self.start("probe"))
         self.probe.pack(side="left")
-        button(r, "Save settings", self.save, "Primary.").pack(side="right", padx=(0, 8))
+        self.clear_keys_btn = button(r, "Clear saved keys", self.clear_saved_keys)
+        self.clear_keys_btn.pack(side="left", padx=8)
+        self.models_save = button(r, "Save settings", self.save, "Primary.")
+        self.models_save.pack(side="right", padx=(0, 8))
 
     def _controls(self):
         page = self.pages["Controls"]
@@ -382,10 +427,32 @@ class Desktop:
         ):
             field(r, title, self.values[key], values, 12)
         r = row(page)
-        field(r, "Max image edge (px)", self.values["max_edge"], (768, 1024, 1280, 1600, 1920), 15)
-        field(r, "OpenRouter planner stop ($, 0 = off)", self.budget, ("0", "0.01", "0.05", "0.10", "0.50", "1"), 24)
+        field(r, "Max image edge (px)", self.values["max_edge"], (768, 1024, 1280, 1600, 1920), 14)
+        field(r, "OpenRouter stop ($)", self.budget, ("0", "0.01", "0.05", "0.10", "0.50", "1"), 14)
+        self.lang_box = field(r, "Interface language", self.language_name, tuple(LANGUAGES), 12)
+        self.lang_box.bind("<<ComboboxSelected>>", lambda _: self.apply_language())
+        r = row(page)
+        self.speed_box = field(r, "Action speed", self.action_speed, ("Deliberate", "Balanced", "Fast"), 12)
+        box = ttk.Frame(r)
+        box.pack(side="left", padx=(0, 12))
+        label(box, "Browser CDP port", mini=True).pack(anchor="w")
+        ttk.Entry(box, textvariable=self.cdp_port_var, width=10).pack(anchor="w")
         label(page, "Stops before the next call based on reported usage. A single call can exceed the amount.",
-              mini=True, wraplength=520).pack(anchor="w", pady=3)
+              mini=True, wraplength=520).pack(anchor="w", pady=2)
+        self.mask_chk = ttk.Checkbutton(
+            page,
+            text="Mask other windows when a specific window is selected (privacy)",
+            variable=self.mask_windows,
+            command=self.update_mode,
+        )
+        self.mask_chk.pack(anchor="w")
+        self.hotkeys_chk = ttk.Checkbutton(
+            page,
+            text="Enable global hotkeys (Ctrl+Alt+D dictate, Ctrl+Alt+M mute, Ctrl+Alt+Space mini)",
+            variable=self.global_hotkeys,
+            command=self.apply_hotkeys,
+        )
+        self.hotkeys_chk.pack(anchor="w")
         for title, var in (("Ask before every pointer or keyboard action", self.confirm),
                            ("Use native Windows control positions when available", self.hints),
                            ("Keep this panel on top", self.pin),
@@ -394,18 +461,27 @@ class Desktop:
             ttk.Checkbutton(page, text=title, variable=var,
                             command=self.apply_pin if var is self.pin else None).pack(anchor="w")
         r = row(page)
-        button(r, "Clear history", self.clear).pack(side="left")
-        button(r, "Save settings", self.save, "Primary.").pack(side="right", padx=8)
+        self.clear_hist_btn = button(r, "Clear history", self.clear)
+        self.clear_hist_btn.pack(side="left")
+        self.ctrl_history_btn = button(r, "History…", lambda: open_history_dialog(self))
+        self.ctrl_history_btn.pack(side="left", padx=6)
+        self.ctrl_workflows_btn = button(r, "Manage workflows…", lambda: open_workflows_dialog(self))
+        self.ctrl_workflows_btn.pack(side="left", padx=6)
+        self.ctrl_save = button(r, "Save settings", self.save, "Primary.")
+        self.ctrl_save.pack(side="right", padx=8)
 
     def _activity(self):
         self.footer = ttk.Frame(self.root, padding=(18, 0, 18, 15))
         self.footer.pack(fill="x")
         r = row(self.footer)
-        label(r, "Activity", font=("Segoe UI", 10, "bold")).pack(side="left")
+        self.activity_label = label(r, "Activity", font=("Segoe UI", 10, "bold"))
+        self.activity_label.pack(side="left")
         label(r, textvariable=self.elapsed, mini=True, foreground=BLUE).pack(side="left", padx=10)
+        label(r, textvariable=self.usage_text, mini=True, foreground=BLUE).pack(side="left", padx=6)
         self.cancel = button(r, "Stop", self.cancel_task, "Alert.")
         self.cancel.pack(side="right")
-        label(r, "Esc twice stops desktop actions", mini=True).pack(side="right", padx=10)
+        self.esc_label = label(r, "Esc twice stops desktop actions", mini=True)
+        self.esc_label.pack(side="right", padx=10)
         self.log = ScrolledText(self.footer, font=("Consolas", 9), width=61, height=5, wrap="word", relief="flat",
                                 padx=10, pady=9, bg=DARK, fg="#dbeaff", state="disabled")
         self.log.pack(fill="both", expand=True)
@@ -489,6 +565,61 @@ class Desktop:
     def apply_pin(self):
         self.root.attributes("-topmost", self.compact or self.pin.get())
 
+    def apply_hotkeys(self):
+        if self.hotkeys is not None:
+            self.hotkeys.stop()
+            self.hotkeys = None
+        if self.global_hotkeys.get() and sys.platform == "win32":
+            self.hotkeys = GlobalHotkeys(lambda act: self.output.events.put(("hotkey", act))).start()
+            if self.hotkeys.error:
+                self.append(self.hotkeys.error + "\n")
+
+    def apply_language(self):
+        lang = LANGUAGES.get(self.language_name.get(), "en")
+        for tab, btn in self.tabs.items():
+            btn.configure(text=tr(lang, f"nav.{tab}", tab))
+        self.fold.configure(text=tr(lang, "btn.expand" if self.compact else "btn.mini"))
+        self.hud_btn.configure(text=tr(lang, "btn.hud"))
+        self.browser_btn.configure(text=tr(lang, "btn.browser"))
+        self.cancel.configure(text=tr(lang, "btn.stop"))
+        self.team.configure(text=tr(lang, "btn.team"))
+        self.history_btn.configure(text=tr(lang, "btn.history"))
+        self.ctrl_history_btn.configure(text=tr(lang, "btn.history"))
+        self.ctrl_workflows_btn.configure(text=tr(lang, "btn.workflows"))
+        self.clear_hist_btn.configure(text=tr(lang, "btn.clear_history"))
+        self.clear_keys_btn.configure(text=tr(lang, "btn.clear_keys"))
+        for btn in (self.talk_save, self.models_save, self.ctrl_save):
+            btn.configure(text=tr(lang, "btn.save"))
+        self.what_label.configure(text=tr(lang, "lbl.what"))
+        self.activity_label.configure(text=tr(lang, "lbl.activity"))
+        self.esc_label.configure(text=tr(lang, "lbl.esc"))
+        self.control.configure(text=tr(lang, "lbl.allow_once"))
+        self.guide_chk.configure(text=tr(lang, "chk.guide"))
+        self.mask_chk.configure(text=tr(lang, "chk.mask"))
+        self.hotkeys_chk.configure(text=tr(lang, "chk.hotkeys"))
+        self.save_keys_chk.configure(text=tr(lang, "chk.keys"))
+        self.mic.configure(text=tr(lang, "btn.dictate_local" if self.local_stt.get() else "btn.dictate"))
+        self.update_mode()
+
+    def _load_saved_keys(self):
+        if not self.remember_keys.get() or not keystore_supported():
+            return
+        vendor = self.provider()
+        if vendor in ("openai", "openrouter", "anthropic", "gemini", "openai-compatible") and not self.key.get():
+            self.key.set(load_secret(vendor))
+        if not self.voice_key.get():
+            self.voice_key.set(load_secret("voice_openai"))
+        if not self.jf_key.get():
+            self.jf_key.set(load_secret("typesafe"))
+
+    def clear_saved_keys(self):
+        if not keystore_supported():
+            self.append("Credential Manager is available on Windows.\n")
+            return
+        clear_all_secrets()
+        self.remember_keys.set(False)
+        self.append("Saved keys removed from Windows Credential Manager.\n")
+
     def load_history(self):
         self.recent.configure(values=recent_tasks())
         self.recent.set("Recent tasks")
@@ -508,6 +639,7 @@ class Desktop:
     def save(self):
         if self.stop:
             return
+        lang = LANGUAGES.get(self.language_name.get(), "en")
         p = Preferences(provider=self.vendor.get(), model=self.model.get().strip(), profile=self.profile.get(),
                         decider=DECIDERS[self.decision.get()], display=self.screens.current(),
                         guide_done=True, reduced_motion=self.reduce.get(), pace=self.pace.get(),
@@ -515,7 +647,15 @@ class Desktop:
                         voice=self.voice.get(), realtime_model=self.rt_model.get(), hints=self.hints.get(),
                         voice_mode=self.voice_mode.get(), local_stt=self.local_stt.get(),
                         confirm_every=self.confirm.get(), always_on_top=self.pin.get(),
-                        remember_history=self.history.get(), **self.limits())
+                        remember_history=self.history.get(),
+                        mask_other_windows=self.mask_windows.get(),
+                        remember_keys=self.remember_keys.get(),
+                        global_hotkeys=self.global_hotkeys.get(),
+                        language=lang,
+                        action_speed=(self.action_speed.get().strip().title() or "Balanced"),
+                        guide_only=self.guide_only.get(),
+                        cdp_port=self._cdp_port(),
+                        **self.limits())
         try:
             save_preferences(p)
         except OSError:
@@ -523,7 +663,19 @@ class Desktop:
             return
         self.prefs = p
         self.load_history()
-        self.append("Saved preferences. Keys, custom URLs, live input and the dollar limit stay session-only.\n")
+        saved_vault = False
+        if p.remember_keys and keystore_supported():
+            vendor = self.provider()
+            if vendor in ("openai", "openrouter", "anthropic", "gemini", "openai-compatible"):
+                saved_vault = save_secret(vendor, self.key.get().strip()) or saved_vault
+            if self.voice_key.get().strip():
+                saved_vault = save_secret("voice_openai", self.voice_key.get().strip()) or saved_vault
+            if self.jf_key.get().strip():
+                saved_vault = save_secret("typesafe", self.jf_key.get().strip()) or saved_vault
+        if saved_vault:
+            self.append("Saved preferences and encrypted keys in Windows Credential Manager.\n")
+        else:
+            self.append("Saved preferences. Keys, custom URLs, live input and the dollar limit stay session-only.\n")
 
     def limits(self):
         return {key: (float if key == "fps" else int)(v.get()) for key, v in self.values.items()}
@@ -555,6 +707,7 @@ class Desktop:
             self.profile.set("Auto")
             self.model.set(default)
             self.decision.set("Local rules")
+            self._load_saved_keys()
         if vendor == "fake":
             if self.text() != DEMO:
                 self.previous_task = self.text()
@@ -575,17 +728,23 @@ class Desktop:
         return "window's monitor" if target and self.screens.current() == 0 else self.display.get()
 
     def update_mode(self):
+        lang = LANGUAGES.get(self.language_name.get(), "en")
         vendor = self.provider()
         demo = vendor == "fake"
         live = self.live.get()
         target = self.workspace.target if not demo else None
+        app_profile = family_for(target.exe) if target else ""
         try:
             exact = window_action(target, self.text()) if target else ACTIONS.get(exact_action(self.text()))
+            if not exact and not target:
+                custom = custom_shortcut_for("*", self.text())
+                if custom:
+                    exact = QuickAction(custom[1][0], "press " + custom[0], custom[1])
         except ValueError as exc:
             self.route_text.set("Check the selected window")
             self.privacy.set(str(exc))
             return
-        route = select_model(vendor, self.text(), self.profile.get(), self.model.get())
+        route = select_model(vendor, self.text(), self.profile.get(), self.model.get(), app_profile=app_profile)
         if self.profile.get() != "Custom" and vendor in PRESETS:
             self.model.set(route.model)
         if demo:
@@ -595,14 +754,61 @@ class Desktop:
             info = "Exact match. No screenshot or model request for this shortcut."
         else:
             detail = f"{route.profile}   /   {route.model}   ·   {self.decision.get()}"
-            info = ("Even previews share the full monitor (" + self.display_name(target) + ")."
-                    if target else "Even a preview shares the selected monitor with the model.")
+            if self.guide_only.get():
+                detail += "   ·   Guide only (Tutor)"
+            if target and self.mask_windows.get():
+                info = f"Pixels outside the selected window are masked black ({self.display_name(target)})."
+            elif target:
+                info = "Even previews share the full monitor (" + self.display_name(target) + ")."
+            else:
+                info = "Even a preview shares the selected monitor with the model."
+            if self.guide_only.get():
+                info = "Guide-only (Tutor) · draws marks without clicking or typing."
             if self.decision.get() == "TypeSafe Jev":
                 info += " Jev may receive text and images."
         self.privacy.set(info)
         self.route_text.set(detail)
-        self.run.configure(text="Run demo" if demo else "Run once" if live else "Preview plan",
-                           style="Alert.TButton" if live else "Primary.TButton")
+        self.run.configure(
+            text=tr(lang, "btn.run_demo") if demo else tr(lang, "btn.run_once") if live else tr(lang, "btn.preview"),
+            style="Alert.TButton" if live else "Primary.TButton",
+        )
+
+    def _cdp_port(self) -> int:
+        try:
+            port = int(self.cdp_port_var.get().strip())
+        except (TypeError, ValueError):
+            return 9222
+        return port if 1024 <= port <= 65535 else 9222
+
+    def clear_overlay(self) -> None:
+        self.overlay.clear()
+
+    def submit_hud(self, text: str) -> None:
+        clean = " ".join((text or "").split())
+        if not clean:
+            return
+        if self.stop:
+            if self.output.steer(clean):
+                self.append(f"Steer   {clean}\n")
+                self.status.set("Steered")
+            else:
+                self.append("Live steering is available during an active desktop task.\n")
+            return
+        self.set_task(clean)
+        self.start("run")
+
+    def launch_browser(self) -> None:
+        port = self._cdp_port()
+        try:
+            msg = launch_debug_browser(port=port)
+        except BrowserError as exc:
+            messagebox.showerror("AI Browser", str(exc))
+            return
+        except OSError as exc:
+            messagebox.showerror("AI Browser", f"Could not launch browser: {exc}")
+            return
+        self.append(msg + "\n")
+        self.status.set(f"Browser :{port}")
 
     def refresh(self):
         vendor = self.provider()
@@ -684,7 +890,8 @@ class Desktop:
             if demo and kind == "gpt_live":
                 self.link_openai.pack(side="left", padx=6)
         self.mini_note.configure(textvariable=self.caption if active_chat else self.route_text)
-        self.mic.configure(text="Dictate locally" if self.local_stt.get() else "Dictate")
+        lang = LANGUAGES.get(self.language_name.get(), "en")
+        self.mic.configure(text=tr(lang, "btn.dictate_local" if self.local_stt.get() else "btn.dictate"))
         self.update_mode()
         # Freeze the current configuration during a job. Navigation and Stop remain available.
         def set_enabled(parent):
@@ -788,10 +995,11 @@ class Desktop:
             if request is None:
                 target = self.workspace.target
             key = exact_action(text)
-            if (target and window_action(target, text)) or (target is None and key):
+            custom = None if (target or key) else custom_shortcut_for("*", text)
+            if (target and window_action(target, text)) or (target is None and (key or custom)):
                 cfg = DesktopConfig("fake:demo", "", 0)
                 cfg.window_target = target
-                return Job("shortcut", cfg, text if target else key, live)
+                return Job("shortcut", cfg, text if (target or custom) else key, live)
             if vendor == "fake":
                 raise ValueError("Choose a model before the call for screen tasks, or try an exact shortcut.")
         if kind == "shortcut":
@@ -813,9 +1021,15 @@ class Desktop:
         for name, value in self.limits().items():
             setattr(cfg, name, value)
         cfg.windows_hints, cfg.confirm_every = self.hints.get(), self.confirm.get()
+        cfg.window_mask = self.mask_windows.get()
+        cfg.action_speed = self.action_speed.get().strip().lower() or "balanced"
+        cfg.guide_only = self.guide_only.get()
+        cfg.cdp_port = self._cdp_port()
+        app_profile = family_for(target.exe) if target else ""
         if kind in ("run", "probe", "turn", "team", "vision"):
             route = apply_profile(cfg, "" if kind in ("turn", "vision") else text, self.profile.get(),
-                                  self.router_models if vendor == "openrouter" else None)
+                                  self.router_models if vendor == "openrouter" else None,
+                                  app_profile=app_profile)
             if (vendor == "openrouter" and self.router_models is not None and route.model == PRESETS[vendor][-1]
                     and route.model not in self.router_models):
                 raise ValueError("Astra is absent from the checked OpenRouter catalog. Select another model.")
@@ -841,7 +1055,14 @@ class Desktop:
     @staticmethod
     def action_for(job):
         window = getattr(job.cfg, "window_target", None)
-        return window_action(window, job.text) if window else ACTIONS[job.text]
+        if window:
+            return window_action(window, job.text)
+        if job.text in ACTIONS:
+            return ACTIONS[job.text]
+        custom = custom_shortcut_for("*", job.text)
+        if custom:
+            return QuickAction(custom[1][0], "press " + custom[0], custom[1])
+        raise KeyError(job.text)
 
     @staticmethod
     def consent(job):
@@ -849,8 +1070,14 @@ class Desktop:
         if job.live:
             window = getattr(cfg, "window_target", None)
             name = window.label if window else "the foreground desktop"
-            target = (f"Send {Desktop.action_for(job).shortcut} to {name}?" if job.kind == "shortcut" else
-                      f"Let {cfg.provider} control {name} for this task? It receives the full monitor.")
+            if job.kind == "shortcut":
+                target = f"Send {Desktop.action_for(job).shortcut} to {name}?"
+            elif getattr(cfg, "guide_only", False):
+                target = f"Let {cfg.provider} guide you on {name} (Tutor mode — draws marks only, no clicks or typing)?"
+            elif window and getattr(cfg, "window_mask", True):
+                target = f"Let {cfg.provider} control {name} for this task? Pixels outside it are masked."
+            else:
+                target = f"Let {cfg.provider} control {name} for this task? It receives the full monitor."
             if cfg.decider == "jf":
                 target += " Jev may receive task text and images. Auto may use a faster model."
             return messagebox.askyesno("Allow input once", target + "\n\nMove the mouse or press a key to interrupt.",
@@ -972,8 +1199,13 @@ class Desktop:
                 self.hero.welcome = True
                 self.stop = self.job = None
                 if self.closing:
+                    if self.hotkeys is not None:
+                        self.hotkeys.stop()
+                    self.hud.close()
+                    self.overlay.destroy()
                     self.root.destroy()
                     return
+                self.overlay.apply({"op": "clear_preview"})
                 self.status.set(value)
                 if self.elapsed.get() == "0:00":
                     self.elapsed.set("")
@@ -983,6 +1215,23 @@ class Desktop:
                     self.last_phrase, self.last_proposal = self.pending_draft, ""
                     self.pending_draft = ""
                     self.use_phrase()
+            elif kind == "overlay":
+                self.overlay.apply(value)
+            elif kind == "usage":
+                model, in_tok, out_tok, cost = value
+                self.usage.record(model=model, input_tokens=in_tok, output_tokens=out_tok, reported_usd=cost)
+                self.usage_text.set(self.usage.summary())
+            elif kind == "hotkey":
+                if value == "dictate" and not self.stop and self.provider() != "fake":
+                    self.root.deiconify()
+                    self.root.lift()
+                    self.start("dictate")
+                elif value == "mute" and self.job and self.job.kind in CHAT and self.stop and not self.stop.stopped:
+                    self.toggle_mute()
+                elif value == "mini":
+                    self.root.deiconify()
+                    self.toggle_mini()
+                    self.root.lift()
             elif kind in ("snapshot", "side_done"):
                 self.calls.receive(kind, *value)
             elif kind == "level":
@@ -1044,6 +1293,10 @@ class Desktop:
             self.closing = True
             self.cancel_task()
         else:
+            if self.hotkeys is not None:
+                self.hotkeys.stop()
+            self.hud.close()
+            self.overlay.destroy()
             self.root.destroy()
 
 

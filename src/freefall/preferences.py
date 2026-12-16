@@ -31,6 +31,13 @@ class Preferences:
     always_on_top: bool = False
     remember_history: bool = False
     confirm_every: bool = False
+    mask_other_windows: bool = True
+    remember_keys: bool = False
+    global_hotkeys: bool = False
+    language: str = "en"
+    action_speed: str = "Balanced"
+    guide_only: bool = False
+    cdp_port: int = 9222
 
 
 _CHOICES = {
@@ -42,9 +49,11 @@ _CHOICES = {
     "pace": {"Natural", "Fast", "Patient"},
     "voice": {"marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"},
     "realtime_model": {"gpt-realtime-2.1", "gpt-realtime-2.1-mini"},
+    "language": {"en", "pl"},
+    "action_speed": {"Deliberate", "Balanced", "Fast"},
 }
 _LIMITS = {"display": (0, 64), "max_turns": (1, 100), "max_seconds": (1, 3600),
-           "max_edge": (128, 8192), "fps": (0.1, 60)}
+           "max_edge": (128, 8192), "fps": (0.1, 60), "cdp_port": (1024, 65535)}
 _MODEL = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._+:/-]{0,159}")
 # A conservative filter for pasted keys, URLs and prompts containing secrets.
 # Ordinary prose can still be sensitive, so remembering tasks requires opt-in.

@@ -36,10 +36,12 @@ PROVIDERS = {
 }
 _COMPLEX = re.compile(
     r"\b(?:compare|verify|reconcile|spreadsheet|excel|invoice|analyse|analyze|debug|then|"
-    r"porównaj|porownaj|zweryfikuj|sprawdź|arkusz|faktur\w*|następnie|potem)\b", re.I)
+    r"crop|trim|adjust|export|delete|replace|"
+    r"porównaj|porownaj|zweryfikuj|sprawdź|sprawdz|arkusz|faktur\w*|następnie|nastepnie|potem|"
+    r"przytnij|wykadruj|dopasuj|zaznacz|eksportuj|usuń|usun|zamień|zamien|wypełnij|wypelnij)\b", re.I)
 _SIMPLE = re.compile(
-    r"^(?:please |proszę )?(?:open|show|scroll|focus|switch|go to|otwórz|otworz|pokaż|pokaz|"
-    r"przewiń|przewin|przełącz)\b", re.I)
+    r"^(?:please |proszę |prosze )?(?:open|show|scroll|focus|switch|go to|otwórz|otworz|pokaż|pokaz|"
+    r"przewiń|przewin|przełącz|przelacz)\b", re.I)
 _PRIVATE_OR_COMPLEX = re.compile(
     r"[@:/\\\n]|[0-9]{4,}|[a-z0-9]{30,}|\b(?:sk-|ghp_|password|passcode|pin|token|secret|api key|"
     r"login|log in|sign in|account|private|security|bank\w*|card|wallet|personal|mail|email|message|"
@@ -68,7 +70,7 @@ def profiles_for(vendor: str, available: list[str] | None = None) -> tuple[str, 
 
 
 def select_model(vendor: str, task: str, profile: str, manual: str = "",
-                 available: list[str] | None = None) -> Route:
+                 available: list[str] | None = None, *, app_profile: str = "") -> Route:
     """An explainable local heuristic. An explicit model choice is never substituted."""
     if profile == "Astra" and vendor not in ("openai", "openrouter"):
         raise ValueError("Astra requires OpenAI or OpenRouter.")
@@ -83,6 +85,8 @@ def select_model(vendor: str, task: str, profile: str, manual: str = "",
             profile, reason = "Precision", "Multi-step or sensitive task"
         elif _SIMPLE.search(task) and len(task.split()) <= 7 and not re.search(r"\b(and|or|i|oraz)\b", task, re.I):
             profile, reason = "Fast", "Short navigation request"
+        elif app_profile in ("CapCut", "Photoshop"):
+            profile, reason = "Precision", "Creative editor precision task"
         else:
             profile, reason = "Balanced", "Screen reading and everyday work"
     model = PRESETS[vendor][PROFILES.index(profile) - 1]
@@ -92,9 +96,9 @@ def select_model(vendor: str, task: str, profile: str, manual: str = "",
     return Route(model, profile, reason)
 
 
-def apply_profile(cfg, task: str, profile: str, available=None) -> Route:
+def apply_profile(cfg, task: str, profile: str, available=None, *, app_profile: str = "") -> Route:
     vendor, manual = split_spec(cfg.provider)
-    route = select_model(vendor, task, profile, manual, available)
+    route = select_model(vendor, task, profile, manual, available, app_profile=app_profile)
     cfg.provider = f"{vendor}:{route.model}"
     if cfg.decider == f"structured:{vendor}:{manual}":
         cfg.decider = "structured:" + cfg.provider

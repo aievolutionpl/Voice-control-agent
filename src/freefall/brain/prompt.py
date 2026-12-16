@@ -58,8 +58,28 @@ point "Click the \\"Apply\\" button"   (one short mouse step: click, double clic
 """
 
 
+OVERLAY_PROMPT = """
+On-screen guidance (draws directly over the screen without clicking):
+highlight X Y W H ["label"]   arrow X1 Y1 X2 Y2 ["label"]   annotate X Y "text"   clear_marks"""
+
+WEB_PROMPT = """
+Browser automation (when Chrome/Edge CDP is active; check Feedback if unavailable):
+web tabs | web tab "title or #" | web open "https://..." | web new_tab ["url"] | web close_tab
+web search "query" | web back | web forward | web reload
+web inspect        (lists visible clickable links/buttons/inputs with center coords)
+web extract        (reads headings, alerts, and main page text without password values)
+web click "text" | web fill "field" "value" | web scroll_to "text"
+Prefer web inspect/extract/click/tab over guessing pixel coordinates on long web pages."""
+
+GUIDE_ONLY_PROMPT = """
+TUTOR / GUIDE-ONLY MODE IS ACTIVE:
+- Do NOT emit click, double, drag, type, press, hold, or scroll commands.
+- Use highlight, arrow, annotate, clear_marks, inspect, web inspect/extract, and say to show the user where to act."""
+
+
 def system_prompt(space: str = "pixels", *, pointer: bool = False, windows: bool = False,
-                  app_profile: str = "") -> str:
+                  app_profile: str = "", overlay: bool = False, web: bool = False,
+                  guide_only: bool = False) -> str:
     """The planner prompt in the coordinate space the model writes.
 
     pointer: add the `point "..."` line. Its instruction carries no
@@ -82,7 +102,16 @@ def system_prompt(space: str = "pixels", *, pointer: bool = False, windows: bool
                                     key_help="a single key or chord in the selected window")
     if space == "norm1000":
         prompt = prompt.replace("coordinates are pixels in the attached screenshot, origin top-left", GRID_NOTE)
-    return prompt + (POINT_PROMPT if pointer else "")
+    extra = ""
+    if pointer:
+        extra += POINT_PROMPT
+    if overlay:
+        extra += OVERLAY_PROMPT
+    if web:
+        extra += WEB_PROMPT
+    if guide_only:
+        extra += GUIDE_ONLY_PROMPT
+    return prompt + extra
 
 
 def build_context(

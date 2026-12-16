@@ -7,6 +7,8 @@ One command per line; a line is executed as soon as its newline arrives.
     press KEY[+KEY]     hold KEY | release KEY                  wait MS
     hold mouse [left|right|middle] | release mouse
     inspect X Y W H     say "short spoken reply"                done "summary"
+    highlight X Y W H ["label"]   arrow X1 Y1 X2 Y2 ["label"]   annotate X Y "text"
+    clear_marks         web <op> [...]
     task add "..." | task activate ID | task done ID | note "..."
     point "Click the Apply button"   (hand one mouse step to the pointer lane)
 
@@ -17,29 +19,64 @@ not start with a verb are ignored (kept in `LineParser.prose`).
 """
 from __future__ import annotations
 
+import ipaddress
 import re
 from dataclasses import dataclass, field
 from typing import Any, Union
+from urllib.parse import urlsplit
 
 from .act.keys import MODIFIERS, normalize_key, parse_combo
 
 VERBS = {
     "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
     "wait", "inspect", "say", "done", "task", "note", "point",
+    "highlight", "arrow", "annotate", "clear_marks", "web",
 }
 VERB_ALIASES = {
     "doubleclick": "double", "double_click": "double", "dblclick": "double",
     "rightclick": "click", "right_click": "click", "mouse_move": "move", "hover": "move",
     "key": "press", "hotkey": "press", "keypress": "press", "sleep": "wait",
     "finish": "done", "write": "type",
+    "draw_arrow": "arrow", "circle": "highlight", "clear": "clear_marks",
+    "browse": "web",
 }
 # Commands that change the outside world (used by safety and timing).
 MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll"}
-POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
+POINTER = {"move", "click", "double", "drag", "scroll", "inspect", "highlight", "arrow", "annotate"}
+OVERLAY_VERBS = {"highlight", "arrow", "annotate", "clear_marks"}
+WEB_MUTATING = {"open", "search", "new_tab", "close_tab", "back", "forward", "reload", "tab", "click", "fill"}
+WEB_READONLY = {"inspect", "extract", "tabs", "scroll_to"}
 STRING_VERBS = {"type", "say", "done", "note", "point"}
 MAX_WAIT_MS = 10_000
 MAX_TYPE_CHARS = 2_000
 MAX_POINT_CHARS = 200
+MAX_LABEL_CHARS = 180
+
+
+def _valid_web_url(raw: str) -> str | None:
+    s = raw.strip()
+    if not s or any(c.isspace() for c in s) or len(s) > 2000:
+        return None
+    if "://" not in s and "." in s and not s.startswith(("/", "\\")):
+        # Reject explicit non-HTTP schemes (e.g. JavaScript:, Data:, File:) case-insensitively while allowing host:port.
+        if re.match(r"^[a-z][a-z0-9+.-]*:(?!\d)", s, re.I) and not s.lower().startswith(("http:", "https:")):
+            return None
+        s = "https://" + s
+    parts = urlsplit(s)
+    if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+        return None
+    if parts.username or parts.password:
+        return None
+    host = parts.hostname.lower()
+    if host in {"169.254.169.254", "metadata.google.internal"}:
+        return None
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_link_local:
+            return None
+    except ValueError:
+        pass
+    return s
 
 
 @dataclass
@@ -210,6 +247,72 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
             return bad("inspect needs positive W H")
         return Command("inspect", {"x": v[0], "y": v[1], "w": v[2], "h": v[3]}, raw, index)
 
+    if verb == "highlight":
+        v = _nums(tokens, 4)
+        if v is None:
+            return bad("highlight needs X Y W H")
+        if v[2] <= 0 or v[3] <= 0:
+            return bad("highlight needs positive W H")
+        if not in_bounds(v[0], v[1]):
+            return bad("highlight origin outside screenshot")
+        tail = re.sub(r"^(?:-?\d+(?:\.\d+)?[\s,]+){4}", "", rest).strip()
+        label = _unquote(tail)[:MAX_LABEL_CHARS] if tail else ""
+        return Command("highlight", {"x": v[0], "y": v[1], "w": v[2], "h": v[3], "text": label}, raw, index)
+
+    if verb == "arrow":
+        v = _nums(tokens, 4)
+        if v is None:
+            return bad("arrow needs X1 Y1 X2 Y2")
+        if not (in_bounds(v[0], v[1]) and in_bounds(v[2], v[3])):
+            return bad("arrow point outside screenshot")
+        tail = re.sub(r"^(?:-?\d+(?:\.\d+)?[\s,]+){4}", "", rest).strip()
+        label = _unquote(tail)[:MAX_LABEL_CHARS] if tail else ""
+        return Command("arrow", {"x1": v[0], "y1": v[1], "x2": v[2], "y2": v[3], "text": label}, raw, index)
+
+    if verb == "annotate":
+        v = _nums(tokens, 2)
+        if v is None:
+            return bad("annotate needs X Y \"text\"")
+        if not in_bounds(v[0], v[1]):
+            return bad("annotate point outside screenshot")
+        tail = re.sub(r"^(?:-?\d+(?:\.\d+)?[\s,]+){2}", "", rest).strip()
+        label = _unquote(tail)[:MAX_LABEL_CHARS]
+        if not label.strip():
+            return bad("annotate needs text")
+        return Command("annotate", {"x": v[0], "y": v[1], "text": label}, raw, index)
+
+    if verb == "clear_marks":
+        return Command("clear_marks", {}, raw, index)
+
+    if verb == "web":
+        sub, _, tail = rest.partition(" ")
+        sub = sub.lower().strip()
+        tail = tail.strip()
+        if sub in {"inspect", "extract", "tabs", "close_tab", "back", "forward", "reload"}:
+            return Command("web", {"op": sub}, raw, index)
+        if sub in {"open", "new_tab"}:
+            if not tail and sub == "new_tab":
+                return Command("web", {"op": "new_tab", "url": ""}, raw, index)
+            url = _valid_web_url(_unquote(tail))
+            if not url:
+                return bad(f"web {sub} needs a valid http/https URL")
+            return Command("web", {"op": sub, "url": url}, raw, index)
+        if sub in {"search", "tab", "click", "scroll_to"}:
+            text = _unquote(tail).strip()
+            if not text or len(text) > 400:
+                return bad(f"web {sub} needs non-empty text")
+            return Command("web", {"op": sub, "text": text}, raw, index)
+        if sub == "fill":
+            # Expect: web fill "target" "value"
+            parts = re.findall(r'"((?:\\.|[^"\\])*)"|\'((?:\\.|[^\'\\])*)\'', tail)
+            vals = [_unquote('"' + (a or b) + '"') for a, b in parts]
+            if len(vals) != 2 or not vals[0].strip():
+                return bad('web fill needs "target" "value"')
+            if len(vals[1]) > MAX_TYPE_CHARS:
+                return bad(f"web fill value longer than {MAX_TYPE_CHARS} chars")
+            return Command("web", {"op": "fill", "target": vals[0].strip(), "text": vals[1]}, raw, index)
+        return bad("web needs open|search|new_tab|close_tab|back|forward|reload|tabs|tab|inspect|extract|click|fill|scroll_to")
+
     if verb == "press":
         if not tokens:
             return bad("press needs KEY[+KEY]")
@@ -298,6 +401,14 @@ def format_command(cmd: Command) -> str:
         return f"scroll {a['x']} {a['y']} {a['dx']} {a['dy']}"
     if cmd.verb == "inspect":
         return f"inspect {a['x']} {a['y']} {a['w']} {a['h']}"
+    if cmd.verb == "highlight":
+        lbl = f' "{a["text"]}"' if a.get("text") else ""
+        return f"highlight {a['x']} {a['y']} {a['w']} {a['h']}{lbl}"
+    if cmd.verb == "arrow":
+        lbl = f' "{a["text"]}"' if a.get("text") else ""
+        return f"arrow {a['x1']} {a['y1']} {a['x2']} {a['y2']}{lbl}"
+    if cmd.verb == "annotate":
+        return f'annotate {a["x"]} {a["y"]} "{a.get("text", "")}"'
     return cmd.raw
 
 
@@ -313,7 +424,7 @@ def grid_to_frame(cmd: Command, width: int, height: int) -> Command:
     for kx, ky in (("x", "y"), ("x1", "y1"), ("x2", "y2")):
         if kx in a:
             a[kx], a[ky] = grid_to_px(a[kx], width), grid_to_px(a[ky], height)
-    if cmd.verb == "inspect":
+    if cmd.verb in {"inspect", "highlight"}:
         a["w"], a["h"] = grid_len_to_px(a["w"], width), grid_len_to_px(a["h"], height)
     out = Command(cmd.verb, a, cmd.raw, cmd.index, source=cmd.raw)
     out.raw = format_command(out)

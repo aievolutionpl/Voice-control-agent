@@ -9,11 +9,12 @@ from .window_target import list_targets
 
 
 class Workspace(ttk.Frame):
-    def __init__(self, parent, changed, load, target=None):
+    def __init__(self, parent, changed, load, target=None, on_manage=None):
         super().__init__(parent)
         self.target = target
         self._changed = changed
         self._load = load
+        self._on_manage = on_manage
         self._targets = {}
         self.picker = ttk.Combobox(self, width=24, state="readonly", postcommand=self._refresh)
         self.picker.set(target.label if target else "Any app · foreground")
@@ -38,6 +39,8 @@ class Workspace(ttk.Frame):
             self._changed()
 
     def _recipes(self):
+        from .custom_profiles import custom_shortcuts_for, custom_templates_for, load_custom_profiles
+
         self.menu.delete(0, "end")
         for child in self.menu.winfo_children():
             child.destroy()
@@ -56,6 +59,31 @@ class Workspace(ttk.Frame):
             for key, phrases in SHORTCUTS[family].items():
                 self.menu.add_command(label=phrases[0], accelerator=key.title(),
                                       command=lambda phrase=phrases[0]: self._load(phrase))
+        exe = self.target.exe if self.target else "*"
+        custom_tpl = custom_templates_for(exe)
+        custom_sc = custom_shortcuts_for(exe)
+        if not self.target:
+            # Also surface per-app custom submenus when browsing in foreground mode.
+            all_custom = load_custom_profiles()
+            for c_exe, entry in all_custom.items():
+                if c_exe == "*":
+                    continue
+                tpls = entry.get("templates") or {}
+                if tpls:
+                    sub = tk.Menu(self.menu, tearoff=False)
+                    for label, draft in tpls.items():
+                        sub.add_command(label=label, command=lambda text=draft: self._load(text))
+                    self.menu.add_cascade(label=f"{entry.get('name', c_exe)} (custom)", menu=sub)
+        if custom_tpl or custom_sc:
+            self.menu.add_separator()
+            for label, draft in custom_tpl.items():
+                self.menu.add_command(label=f"★ {label}", command=lambda text=draft: self._load(text))
+            for chord, phrases in custom_sc.items():
+                self.menu.add_command(label=f"★ {phrases[0]}", accelerator=chord.title(),
+                                      command=lambda phrase=phrases[0]: self._load(phrase))
+        if self._on_manage is not None:
+            self.menu.add_separator()
+            self.menu.add_command(label="Manage custom workflows…", command=self._on_manage)
 
 
 def review_work(controls, voice):

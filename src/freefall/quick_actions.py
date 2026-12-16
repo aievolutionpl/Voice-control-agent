@@ -143,6 +143,11 @@ def window_action(target, phrase: str) -> QuickAction | None:
     if chord:
         phrases = SHORTCUTS[family][chord]
         return QuickAction(phrases[0], "press " + chord, phrases)
+    from .custom_profiles import custom_shortcut_for
+    custom = custom_shortcut_for(target.exe, phrase)
+    if custom:
+        c_chord, c_phrases = custom
+        return QuickAction(c_phrases[0], "press " + c_chord, c_phrases)
     key = exact_action(phrase)
     if family == "Browser" and key in {"new_tab", "find", "address_bar", "next_tab", "prev_tab"}:
         return ACTIONS[key]
