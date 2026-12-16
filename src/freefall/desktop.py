@@ -1,6 +1,7 @@
 """Windows desk. All Tk access stays on this thread, including permission prompts."""
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import time
@@ -15,9 +16,9 @@ from PIL import Image, ImageTk
 from .app_profiles import family_for
 from .audio.conversation import MODELS as REALTIME_MODELS, VOICES
 from .audio.gpt_live import MODEL as GPT_LIVE, VOICES as LIVE_VOICES
-from .browser_cdp import BrowserError, launch_debug_browser
+from .browser_cdp import BrowserError, find_browser_executable, launch_debug_browser
 from .call_controls import CHAT, CallControls
-from .cli import _vendor_has_key
+from .cli import KEY_ENV_FOR, _vendor_has_key
 from .config import split_spec
 from .connections import DECIDERS, DesktopConfig
 from .custom_profiles import custom_shortcut_for
@@ -155,6 +156,7 @@ class Desktop:
                        ("max_turns", "max_seconds", "max_edge", "fps")}
         self.display = tk.StringVar()
         self.route_text, self.shortcut_text, self.privacy = tk.StringVar(), tk.StringVar(), tk.StringVar()
+        self.readiness_text = tk.StringVar()
         self._header()
         self.body = ttk.Frame(root, padding=(18, 6, 10, 0))
         self.body.pack(fill="both", expand=True)
@@ -173,6 +175,8 @@ class Desktop:
         self._mini()
         self.screens.current(min(p.display, len(self.screens["values"]) - 1))
         self._load_saved_keys()
+        self.refresh_readiness()
+        root.minsize(680, 560)
         self.show("Task" if p.guide_done else "Start")
         self.select(initial=True)
         self.pick_shortcut("explorer")
@@ -235,6 +239,18 @@ class Desktop:
         self.guide_skip.pack(side="right", padx=(0, 8))
         self.guide_tip = ttk.Label(page, style="Card.TLabel", wraplength=500)
         self.guide_tip.pack(fill="x", padx=(0, 8), pady=3)
+        ready_box = ttk.Frame(page)
+        ready_box.pack(fill="x", padx=(0, 8), pady=(8, 2))
+        self.readiness_label = label(ready_box, "System readiness", font=("Segoe UI", 9, "bold"))
+        self.readiness_label.pack(anchor="w")
+        label(ready_box, textvariable=self.readiness_text, mini=True, wraplength=520, justify="left").pack(anchor="w", pady=(2, 4))
+        quick = row(ready_box, 2)
+        self.refresh_check_btn = button(quick, "Refresh check", self.refresh_readiness)
+        self.refresh_check_btn.pack(side="left")
+        self.start_browser_btn = button(quick, "AI Browser", self.launch_browser)
+        self.start_browser_btn.pack(side="left", padx=6)
+        self.open_task_btn = button(quick, "Open Task", lambda: self.finish_guide("Task"))
+        self.open_task_btn.pack(side="right")
         self.guide(0)
 
     def guide(self, step):
@@ -412,8 +428,12 @@ class Desktop:
         r = row(page)
         self.probe = button(r, "Test vision", lambda: self.start("probe"))
         self.probe.pack(side="left")
+        self.env_btn = button(r, "Load env keys", self.load_env_keys)
+        self.env_btn.pack(side="left", padx=(6, 0))
+        self.detect_local_btn = button(r, "Detect local AI", self.detect_local_ai)
+        self.detect_local_btn.pack(side="left", padx=6)
         self.clear_keys_btn = button(r, "Clear saved keys", self.clear_saved_keys)
-        self.clear_keys_btn.pack(side="left", padx=8)
+        self.clear_keys_btn.pack(side="left")
         self.models_save = button(r, "Save settings", self.save, "Primary.")
         self.models_save.pack(side="right", padx=(0, 8))
 
@@ -552,12 +572,15 @@ class Desktop:
             for widget in (self.nav, self.body, self.footer):
                 widget.pack_forget()
             self.bar.pack(fill="x")
+            self.root.minsize(1, 1)
         else:
             self.bar.pack_forget()
             self.nav.pack(fill="x")
             self.body.pack(fill="both", expand=True)
             self.footer.pack(fill="x")
-        self.fold.configure(text="Expand" if self.compact else "Mini")
+            self.root.minsize(680, 560)
+        lang = LANGUAGES.get(self.language_name.get(), "en")
+        self.fold.configure(text=tr(lang, "btn.expand" if self.compact else "btn.mini"))
         self.last_visual = 0
         self.root.geometry("")
         self.apply_pin()
@@ -581,6 +604,12 @@ class Desktop:
         self.fold.configure(text=tr(lang, "btn.expand" if self.compact else "btn.mini"))
         self.hud_btn.configure(text=tr(lang, "btn.hud"))
         self.browser_btn.configure(text=tr(lang, "btn.browser"))
+        self.start_browser_btn.configure(text=tr(lang, "btn.browser"))
+        self.refresh_check_btn.configure(text=tr(lang, "btn.refresh_check"))
+        self.open_task_btn.configure(text=tr(lang, "btn.open_task"))
+        self.readiness_label.configure(text=tr(lang, "lbl.readiness"))
+        self.env_btn.configure(text=tr(lang, "btn.import_env"))
+        self.detect_local_btn.configure(text=tr(lang, "btn.detect_local"))
         self.cancel.configure(text=tr(lang, "btn.stop"))
         self.team.configure(text=tr(lang, "btn.team"))
         self.history_btn.configure(text=tr(lang, "btn.history"))
@@ -599,7 +628,90 @@ class Desktop:
         self.hotkeys_chk.configure(text=tr(lang, "chk.hotkeys"))
         self.save_keys_chk.configure(text=tr(lang, "chk.keys"))
         self.mic.configure(text=tr(lang, "btn.dictate_local" if self.local_stt.get() else "btn.dictate"))
+        self.hud.apply_language(lang)
         self.update_mode()
+
+    def refresh_readiness(self):
+        displays = max(0, len(self.screens["values"]) - 1)
+        browser = find_browser_executable()
+        browser_str = Path(browser).name if browser else "none detected (install Chrome/Edge/Brave)"
+        env_hits = [var for names in KEY_ENV_FOR.values() for var in names if os.environ.get(var)]
+        env_hits = list(dict.fromkeys(env_hits))
+        if self.key.get().strip():
+            key_str = "Provider key set in session"
+        elif env_hits:
+            key_str = f"Env ready ({', '.join(env_hits[:3])})"
+        else:
+            key_str = "No API key loaded yet (Demo offline & Shortcuts work without a key)"
+        self.readiness_text.set(
+            f"Displays: {displays}  ·  AI Browser: {browser_str}  ·  CDP port: {self._cdp_port()}\n{key_str}"
+        )
+
+    def load_env_keys(self):
+        if self.stop:
+            return
+        env = dict(os.environ)
+        env_file = Path.home() / ".freefall" / ".env"
+        if env_file.is_file():
+            try:
+                from dotenv import dotenv_values
+                for k, v in dotenv_values(env_file).items():
+                    if k and v and k not in env:
+                        env[k] = v
+            except Exception:
+                pass
+        vendor = self.provider()
+        loaded = []
+        for var in KEY_ENV_FOR.get(vendor, ()):
+            val = (env.get(var) or "").strip()
+            if val:
+                self.key.set(val)
+                loaded.append(f"${var}")
+                break
+        if (val := (env.get("OPENAI_API_KEY") or "").strip()) and not self.voice_key.get().strip():
+            self.voice_key.set(val)
+            if "$OPENAI_API_KEY" not in loaded:
+                loaded.append("$OPENAI_API_KEY (Talk)")
+        if (val := (env.get("TYPESAFE_API_KEY") or "").strip()) and not self.jf_key.get().strip():
+            self.jf_key.set(val)
+            loaded.append("$TYPESAFE_API_KEY")
+        if vendor == "openai-compatible" and (url := (env.get("OPENAI_BASE_URL") or "").strip()):
+            self.endpoint.set(url)
+            loaded.append("$OPENAI_BASE_URL")
+        self.refresh_readiness()
+        if loaded:
+            self.append(f"Loaded environment variables: {', '.join(loaded)}.\n")
+        else:
+            self.append(f"No matching environment variables found for {self.vendor.get()}.\n")
+
+    def detect_local_ai(self):
+        if self.stop:
+            return
+        self.status.set("Checking local AI")
+
+        def probe():
+            import httpx
+
+            found = None
+            with httpx.Client(timeout=0.7) as client:
+                try:
+                    r = client.get("http://127.0.0.1:11434/api/tags")
+                    if r.status_code == 200:
+                        models = [m.get("name", "") for m in r.json().get("models", []) if m.get("name")]
+                        found = ("Ollama", models[0] if models else "")
+                except Exception:
+                    pass
+                if found is None:
+                    try:
+                        r = client.get("http://127.0.0.1:1234/v1/models")
+                        if r.status_code == 200:
+                            models = [m.get("id", "") for m in r.json().get("data", []) if m.get("id")]
+                            found = ("LM Studio", models[0] if models else "")
+                    except Exception:
+                        pass
+            self.output.events.put(("local_ai", found))
+
+        threading.Thread(target=probe, daemon=True).start()
 
     def _load_saved_keys(self):
         if not self.remember_keys.get() or not keystore_supported():
@@ -1217,6 +1329,19 @@ class Desktop:
                     self.use_phrase()
             elif kind == "overlay":
                 self.overlay.apply(value)
+            elif kind == "local_ai":
+                if value:
+                    provider_name, model_id = value
+                    self.vendor.set(provider_name)
+                    self.select()
+                    if model_id:
+                        self.model.set(model_id)
+                    self.status.set(f"{provider_name} ready")
+                    self.append(f"Detected local server: {provider_name}" + (f" ({model_id})" if model_id else "") + ".\n")
+                else:
+                    self.status.set("Ready")
+                    self.append("No local Ollama (:11434) or LM Studio (:1234) server responded.\n")
+                self.refresh_readiness()
             elif kind == "usage":
                 model, in_tok, out_tok, cost = value
                 self.usage.record(model=model, input_tokens=in_tok, output_tokens=out_tok, reported_usd=cost)

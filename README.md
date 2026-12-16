@@ -35,10 +35,26 @@ The app checks the complete request against its [supported shortcuts](#workflows
 
 ## Start on Windows
 
+**Option A — Portable ZIP (no Python install needed):**
 1. Sign in to GitHub and open the latest successful [Windows build on main](https://github.com/aievolutionpl/Voice-control-agent/actions/workflows/windows.yml?query=branch%3Amain). Download **Voice-control-agent-Windows-x64** under **Artifacts**.
-2. Extract the download and the ZIP inside. Run **Voice-control-agent.exe** with the **runtime** folder beside it. Python is included. This preview is unsigned.
-3. Try **Start → Preview Win+E**. You should see the shortcut in **Activity** without opening File Explorer. Choose **Next → Test microphone** to check your input level locally. Neither step needs an account.
-4. To try the planner without a key, choose **Task → Demo offline → Run demo**. It reads a display locally and simulates mouse and keyboard actions. For your own tasks, choose a provider in **Models**.
+2. Extract the download and run **Voice-control-agent.exe** with the **runtime** folder beside it.
+
+**Option B — One-command install from source (Windows, macOS, or Linux):**
+```powershell
+# Windows (PowerShell) — installs .venv, voice support, Desktop shortcut, and launches UI:
+powershell -ExecutionPolicy Bypass -File scripts/install.ps1 -Voice -Shortcut -Launch
+```
+```sh
+# macOS / Linux (or cross-platform via setup.py):
+scripts/install.sh --open
+python3 scripts/setup.py --voice --doctor --launch
+```
+
+**First-run setup in the app:**
+1. Check **Start → System readiness** to verify your displays, Chrome/Edge/Brave browser detection, and loaded API credentials at a glance.
+2. Try **Start → Preview Win+E** and **Test microphone** locally with no account required, or click **AI Browser** to launch an isolated Chromium window for fast DOM-based web automation (`web inspect`, `web click`, `web fill`).
+3. In **Models**, use **Load env keys** (reads keys from `$OPENAI_API_KEY` / `~/.freefall/.env`) or **Detect local AI** (auto-connects Ollama/LM Studio). Keys can optionally be stored encrypted in Windows Credential Manager.
+4. Click **Skydive HUD** in the header for the draggable floating command bar with **live mid-flight steering**, **Guide only (Tutor)** visual highlights/arrows, and **Action speed** (`Deliberate` / `Balanced` / `Fast`).
 
 <p align="center">
   <img src="assets/windows-start.png" width="48%" alt="First-run guide for shortcuts, sound and connecting a provider">

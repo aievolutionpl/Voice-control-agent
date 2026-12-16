@@ -306,6 +306,20 @@ def cmd_doctor(args) -> int:
     for vendor, status in local:
         print(f"  {vendor:<18} {status}")
     print(f"\nConfigured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}")
+    try:
+        import tkinter  # noqa: F401
+        tk_status = "available"
+    except Exception as exc:
+        tk_status = f"unavailable ({type(exc).__name__})"
+    print(f"Desktop GUI (Tkinter): {tk_status}")
+    from .browser_cdp import find_browser_executable
+    browser_exe = find_browser_executable()
+    cdp_up = _port_open("127.0.0.1", cfg.cdp_port)
+    print(
+        "AI Browser (CDP): "
+        + (f"{Path(browser_exe).name} found" if browser_exe else "Chrome/Edge/Brave not found")
+        + (f" · CDP live on 127.0.0.1:{cfg.cdp_port}" if cdp_up else f" · CDP offline (port {cfg.cdp_port})")
+    )
     brain_up = _port_open("127.0.0.1", 8765)
     print("Brain on 127.0.0.1:8765: " + ("running" if brain_up else
           "not running (optional: freefall serve)"))

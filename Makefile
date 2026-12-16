@@ -2,11 +2,13 @@
 PY := .venv/bin/python
 CLI := $(PY) -m freefall.cli
 
-.PHONY: app app-debug brain-only open brain doctor demo test test-python test-swift clean help
+.PHONY: app app-debug brain-only desktop setup open brain doctor demo test test-python test-swift clean help
 
 help:
 	@echo "make app         Python brain + Freefall.app in one go (scripts/install.sh)"
 	@echo "make app-debug   same, with a faster debug build of the app"
+	@echo "make setup       cross-platform Python .venv setup (scripts/setup.py)"
+	@echo "make desktop     launch the Tkinter desktop client"
 	@echo "make open        open app/build/Freefall.app"
 	@echo "make doctor      check permissions, keys and models, with fixes in plain words"
 	@echo "make demo        safe dry run in the terminal with the scripted demo model (no key)"
@@ -22,6 +24,12 @@ app-debug:
 
 brain-only:
 	scripts/install.sh --brain
+
+setup:
+	python3 scripts/setup.py --doctor
+
+desktop: $(PY)
+	$(PY) -m freefall.desktop
 
 open:
 	open app/build/Freefall.app

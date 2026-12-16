@@ -188,7 +188,15 @@ class SkydiveHUD:
         self.desk = desk
         self.win: tk.Toplevel | None = None
         self.entry: ttk.Entry | None = None
-        self.steer_var = tk.StringVar()
+        self.steer_var = tk.StringVar(master=desk.root) if getattr(desk, "root", None) is not None else None
+        self._drag_offset = (0, 0)
+        self._lang = "en"
+        self.go_btn: ttk.Button | None = None
+        self.mic_btn: ttk.Button | None = None
+        self.guide_chk: ttk.Checkbutton | None = None
+        self.speed_lbl: ttk.Label | None = None
+        self.clear_btn: ttk.Button | None = None
+        self.stop_btn: ttk.Button | None = None
 
     def is_open(self) -> bool:
         return self.win is not None and self.win.winfo_exists()
@@ -199,11 +207,32 @@ class SkydiveHUD:
         else:
             self.open()
 
+    def apply_language(self, lang: str) -> None:
+        from .i18n import tr
+
+        self._lang = lang
+        if not self.is_open():
+            return
+        if self.go_btn is not None:
+            self.go_btn.configure(text=tr(lang, "btn.go_steer"))
+        if self.mic_btn is not None:
+            self.mic_btn.configure(text=tr(lang, "btn.mic"))
+        if self.guide_chk is not None:
+            self.guide_chk.configure(text=tr(lang, "chk.guide"))
+        if self.speed_lbl is not None:
+            self.speed_lbl.configure(text=tr(lang, "lbl.speed"))
+        if self.clear_btn is not None:
+            self.clear_btn.configure(text=tr(lang, "btn.clear_marks"))
+        if self.stop_btn is not None:
+            self.stop_btn.configure(text=tr(lang, "btn.stop"))
+
     def open(self) -> None:
         if self.is_open():
             self.win.deiconify()
             self.win.lift()
             return
+        if self.steer_var is None:
+            self.steer_var = tk.StringVar(master=self.desk.root)
         win = self.win = tk.Toplevel(self.desk.root)
         win.title("Voice-control-agent HUD")
         win.overrideredirect(True)
@@ -215,6 +244,8 @@ class SkydiveHUD:
 
         top = tk.Frame(shell, bg=HUD_BG)
         top.pack(fill="x")
+        top.bind("<ButtonPress-1>", lambda e: self._start_drag(e))
+        top.bind("<B1-Motion>", lambda e: self._on_drag(e))
         tk.Label(top, text="●", fg=ACCENT_CYAN, bg=HUD_BG, font=("Segoe UI", 10, "bold")).pack(side="left")
         tk.Label(top, textvariable=self.desk.status, fg="white", bg=HUD_BG, font=("Segoe UI", 9, "bold")).pack(
             side="left", padx=(4, 10)
@@ -231,15 +262,19 @@ class SkydiveHUD:
         self.entry = ttk.Entry(mid, textvariable=self.steer_var, width=44)
         self.entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
         self.entry.bind("<Return>", lambda _: self._submit())
-        ttk.Button(mid, text="Go / Steer", style="Primary.TButton", command=self._submit).pack(side="left", padx=(0, 4))
-        ttk.Button(mid, text="Mic", command=lambda: self.desk.start("dictate")).pack(side="left")
+        self.go_btn = ttk.Button(mid, text="Go / Steer", style="Primary.TButton", command=self._submit)
+        self.go_btn.pack(side="left", padx=(0, 4))
+        self.mic_btn = ttk.Button(mid, text="Mic", command=lambda: self.desk.start("dictate"))
+        self.mic_btn.pack(side="left")
 
         bot = tk.Frame(shell, bg=HUD_BG)
         bot.pack(fill="x")
-        ttk.Checkbutton(bot, text="Guide only (Tutor)", variable=self.desk.guide_only, command=self.desk.update_mode).pack(
-            side="left"
+        self.guide_chk = ttk.Checkbutton(
+            bot, text="Guide only (Tutor)", variable=self.desk.guide_only, command=self.desk.update_mode
         )
-        ttk.Label(bot, text="Speed:", style="Note.TLabel").pack(side="left", padx=(8, 4))
+        self.guide_chk.pack(side="left")
+        self.speed_lbl = ttk.Label(bot, text="Speed:", style="Note.TLabel")
+        self.speed_lbl.pack(side="left", padx=(8, 4))
         speed_box = ttk.Combobox(
             bot,
             textvariable=self.desk.action_speed,
@@ -248,9 +283,13 @@ class SkydiveHUD:
             state="readonly",
         )
         speed_box.pack(side="left")
-        ttk.Button(bot, text="Clear marks", command=self.desk.clear_overlay).pack(side="right", padx=(4, 0))
-        ttk.Button(bot, text="Stop", style="Alert.TButton", command=self.desk.cancel_task).pack(side="right")
+        self.clear_btn = ttk.Button(bot, text="Clear marks", command=self.desk.clear_overlay)
+        self.clear_btn.pack(side="right", padx=(4, 0))
+        self.stop_btn = ttk.Button(bot, text="Stop", style="Alert.TButton", command=self.desk.cancel_task)
+        self.stop_btn.pack(side="right")
 
+        win.bind("<Escape>", lambda _: self.close())
+        self.apply_language(self._lang)
         win.update_idletasks()
         sw = win.winfo_screenwidth()
         w = max(560, win.winfo_reqwidth())
@@ -258,6 +297,16 @@ class SkydiveHUD:
         win.geometry(f"{w}x{win.winfo_reqheight()}+{x}+12")
         if self.entry is not None:
             self.entry.focus_set()
+
+    def _start_drag(self, event) -> None:
+        if self.win is not None:
+            self._drag_offset = (event.x_root - self.win.winfo_x(), event.y_root - self.win.winfo_y())
+
+    def _on_drag(self, event) -> None:
+        if self.win is not None:
+            x = event.x_root - self._drag_offset[0]
+            y = event.y_root - self._drag_offset[1]
+            self.win.geometry(f"+{x}+{y}")
 
     def _submit(self) -> None:
         text = self.steer_var.get().strip()
@@ -271,3 +320,4 @@ class SkydiveHUD:
             self.win.destroy()
         self.win = None
         self.entry = None
+        self.go_btn = self.mic_btn = self.guide_chk = self.speed_lbl = self.clear_btn = self.stop_btn = None
