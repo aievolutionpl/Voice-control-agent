@@ -200,6 +200,8 @@ class Brain:
     def _get_browser(self):
         if self.browser is not None:
             return self.browser
+        if getattr(self.provider, "name", "").startswith("fake"):
+            return None
         if self.cfg.browser_cdp or self.cfg.app_profile == "Browser":
             from ..browser_cdp import BrowserController
             self.browser = BrowserController(self.cfg.cdp_port)

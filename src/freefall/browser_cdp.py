@@ -5,6 +5,7 @@ Works with Chrome, Microsoft Edge, or Brave started with
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
@@ -155,6 +156,12 @@ class BrowserController:
             return resp.json() if resp.headers.get("content-type", "").startswith("application/json") else resp.text
 
     async def is_available(self) -> bool:
+        try:
+            _reader, writer = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", self.port), timeout=0.15)
+            writer.close()
+            await writer.wait_closed()
+        except Exception:
+            return False
         try:
             await self._http("GET", "/json/version", timeout=0.35)
             return True

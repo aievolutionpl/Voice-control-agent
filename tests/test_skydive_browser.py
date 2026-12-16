@@ -298,3 +298,19 @@ def test_launch_debug_browser_validates_port_and_url():
     with pytest.raises(BrowserError, match="unsafe"):
         launch_debug_browser(port=9222, url="javascript:alert(1)")
 
+
+def test_offline_demo_and_closed_cdp_make_no_http_calls(monkeypatch):
+    import socket
+    from unittest.mock import patch
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        unused_port = s.getsockname()[1]
+
+    with patch("httpx.AsyncClient.send", side_effect=AssertionError("Unexpected HTTP call")):
+        assert asyncio.run(BrowserController(port=unused_port).is_available()) is False
+        brain, _provider, _backend = _make_brain(['done "ok"\n'], browser_cdp=True, cdp_port=unused_port)
+        assert brain._get_browser() is None
+        res = asyncio.run(brain.run("demo"))
+        assert res.status == "done"
+
