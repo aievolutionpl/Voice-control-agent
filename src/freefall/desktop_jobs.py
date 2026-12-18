@@ -160,7 +160,28 @@ class Job:
             return ("Sent" if self.live else "Previewed") if ok else "Not sent"
         if self.kind == "team":
             from .team import team_plan
-            result = await team_plan(self.text, self.cfg, stop, emit)
+            role_slots = [
+                ("1", 320, 260),
+                ("2", 760, 320),
+                ("3", 540, 460),
+            ]
+            seen_roles: dict[str, int] = {}
+
+            def team_emit(role: str, msg: str) -> None:
+                emit(role, msg)
+                if getattr(self.cfg, "show_cursors", True):
+                    idx = seen_roles.setdefault(role, len(seen_roles) % len(role_slots))
+                    aid, px, py = role_slots[idx]
+                    output.emit_overlay({
+                        "op": "cursor",
+                        "agent_id": aid,
+                        "x": px,
+                        "y": py,
+                        "label": role,
+                        "click": True,
+                    })
+
+            result = await team_plan(self.text, self.cfg, stop, team_emit)
             return "Plan ready" if result else "Stopped"
         if self.kind != "run":
             raise ValueError("Unknown task")

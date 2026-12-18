@@ -85,6 +85,7 @@ class Config:
     guide_only: bool = False  # Skydive tutor mode: overlay marks only, no OS mutations
     browser_cdp: bool = True  # use Chrome/Edge CDP on loopback when available
     cdp_port: int = 9222
+    show_cursors: bool = True  # emit animated agent cursor overlay events
 
     # safety
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation

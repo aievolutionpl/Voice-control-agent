@@ -71,6 +71,7 @@ class BrainConfig:
     action_speed: str = "balanced"  # deliberate | balanced | fast
     browser_cdp: bool = False
     cdp_port: int = 9222
+    show_cursors: bool = True
 
 
 @dataclass
@@ -279,6 +280,38 @@ class Brain:
         )
         self.on_overlay({"op": "click_preview", "x": round(gx), "y": round(gy), "text": cmd.raw, **meta})
 
+    def _emit_agent_cursor(self, cmd: Command, frame: Frame) -> None:
+        if self.on_overlay is None or not self.cfg.show_cursors:
+            return
+        if cmd.verb not in {"move", "click", "double", "drag", "scroll", "inspect"}:
+            return
+        a = cmd.args
+        px = a.get("x2", a.get("x"))
+        py = a.get("y2", a.get("y"))
+        if px is None or py is None:
+            return
+        d = frame.display
+        gx, gy = Mapping.for_frame(frame).to_global(px, py)
+        meta = (
+            {
+                "origin_x": int(d.x),
+                "origin_y": int(d.y),
+                "display_w": int(d.width_pt * d.scale),
+                "display_h": int(d.height_pt * d.scale),
+            }
+            if d is not None
+            else {}
+        )
+        self.on_overlay({
+            "op": "cursor",
+            "agent_id": "1",
+            "x": round(gx),
+            "y": round(gy),
+            "label": "Agent",
+            "click": cmd.verb in {"click", "double", "drag"},
+            **meta,
+        })
+
     def add_utterance(self, text: str) -> None:
         """Final transcript. If the task started from a partial, upgrade it."""
         self.transcript.append(text)
@@ -420,6 +453,7 @@ class Brain:
             await self._dispatch_web(cmd, timing, verdict)
             return
         self._emit_click_preview(cmd, frame)
+        self._emit_agent_cursor(cmd, frame)
         res = await self.executor.execute(cmd, frame)
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if cmd.verb in MUTATING:
@@ -1001,6 +1035,7 @@ class Brain:
             self.print(f"released held input: {' '.join(e.describe() for e in released)}")
         if self.on_overlay is not None:
             self.on_overlay({"op": "clear_preview"})
+            self.on_overlay({"op": "clear_cursors"})
         result.timings = self.timings
         for t in self.timings:
             self._log("timing", **t.to_dict())

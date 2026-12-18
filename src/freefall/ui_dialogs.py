@@ -159,7 +159,9 @@ def open_workflows_dialog(desk) -> None:
     wf_title = tk.StringVar()
     ttk.Entry(wf_row, textvariable=wf_title, width=32).pack(side="left", padx=6, fill="x", expand=True)
     ttk.Label(wf_tab, text="Prompt template:").pack(anchor="w")
-    wf_prompt = tk.Text(wf_tab, height=3, width=60, wrap="word", font=("Segoe UI", 10))
+    wf_prompt = tk.Text(wf_tab, height=3, width=60, wrap="word", font=("Segoe UI", 10),
+                        bg="#101d32", fg="#eef5ff", insertbackground="#60ebdd",
+                        relief="flat", highlightthickness=1, highlightbackground="#294469")
     wf_prompt.pack(fill="x", pady=4)
 
     # Tab 2: Add Shortcut
@@ -178,7 +180,9 @@ def open_workflows_dialog(desk) -> None:
 
     # Existing list
     ttk.Label(frame, text="Saved custom entries:", font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(6, 2))
-    listbox = tk.Listbox(frame, height=8, font=("Consolas", 9))
+    listbox = tk.Listbox(frame, height=8, font=("Consolas", 9), bg="#101d32", fg="#eef5ff",
+                         selectbackground="#294469", selectforeground="#60ebdd", relief="flat",
+                         highlightthickness=1, highlightbackground="#294469")
     listbox.pack(fill="both", expand=True)
     items_meta: list[tuple[str, str, str]] = []
 

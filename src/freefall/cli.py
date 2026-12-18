@@ -476,7 +476,8 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
                            guide_only=getattr(cfg, "guide_only", False),
                            action_speed=getattr(cfg, "action_speed", "balanced"),
                            browser_cdp=getattr(cfg, "browser_cdp", True) and split_spec(cfg.provider)[0] != "fake",
-                           cdp_port=getattr(cfg, "cdp_port", 9222)),
+                           cdp_port=getattr(cfg, "cdp_port", 9222),
+                           show_cursors=getattr(cfg, "show_cursors", True)),
     )
 
     monitor = None

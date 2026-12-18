@@ -38,6 +38,8 @@ class Preferences:
     action_speed: str = "Balanced"
     guide_only: bool = False
     cdp_port: int = 9222
+    show_cursors: bool = True
+    background_badge: bool = True
 
 
 _CHOICES = {

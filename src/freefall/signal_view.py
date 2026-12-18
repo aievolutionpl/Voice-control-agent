@@ -5,16 +5,17 @@ import math
 import time
 import tkinter as tk
 
-NAVY = "#102344"
-MINT = "#67f3d5"
-SKY = "#7dbcff"
+NAVY = "#0d192b"
+MINT = "#60ebdd"
+SKY = "#38bdf8"
 
 
 class Signal(tk.Canvas):
     """A decorative welcome wave or a live level meter with accessible text."""
 
     def __init__(self, parent, height=98, *, welcome=False, small=False):
-        super().__init__(parent, bg=NAVY, height=height, width=32, bd=0, highlightthickness=0)
+        super().__init__(parent, bg=NAVY, height=height, width=32, bd=0,
+                         highlightthickness=1, highlightbackground="#294469")
         self.welcome, self.small = welcome, small
         self.phase = 0
         self.level = 0

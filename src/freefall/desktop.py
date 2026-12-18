@@ -1,6 +1,8 @@
 """Windows desk. All Tk access stays on this thread, including permission prompts."""
 from __future__ import annotations
 
+import ctypes as C
+import math
 import os
 import sys
 import threading
@@ -36,8 +38,9 @@ from .ui_dialogs import open_history_dialog, open_workflows_dialog
 from .usage import SessionUsage
 from .workspace_ui import Workspace
 
-INK, BLUE, MUTED, BG, LINE = "#132544", "#2256cc", "#485c79", "#f4f7fc", "#c5d1e5"
-DARK, CYAN, RED = "#10213b", "#60ebdd", "#ae2342"
+INK, BLUE, MUTED, BG, LINE = "#eef5ff", "#38bdf8", "#94acc9", "#0c1626", "#294469"
+SURFACE, ELEVATED = "#132238", "#1b3152"
+DARK, CYAN, RED, VIOLET = "#08101d", "#60ebdd", "#e11d48", "#a78bfa"
 DEMO = "Move the pointer, click and type a greeting in a simulation."
 TABS = ("Start", "Talk", "Task", "Shortcuts", "Models", "Controls")
 MODES = {"GPT-Live": "gpt_live", "OpenAI Realtime": "realtime", "Selected model": "turn"}
@@ -71,26 +74,63 @@ def row(parent, pad=6):
     return frame
 
 
+def _apply_windows_glass(root: tk.Tk) -> None:
+    """Enable dark titlebar and rounded Liquid Glass corners on Windows 11 when available."""
+    if sys.platform != "win32":
+        return
+    try:
+        root.update_idletasks()
+        dwm = C.WinDLL("dwmapi")
+        user32 = C.WinDLL("user32")
+        hwnd = user32.GetAncestor(root.winfo_id(), 2) or root.winfo_id()
+        for attr, val in ((20, 1), (33, 2)):  # DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE=Round
+            dwm.DwmSetWindowAttribute(hwnd, attr, C.byref(C.c_int(val)), 4)
+    except Exception:
+        pass
+
+
 def style_window(root):
     root.configure(background=BG)
+    root.option_add("*TCombobox*Listbox.background", SURFACE)
+    root.option_add("*TCombobox*Listbox.foreground", INK)
+    root.option_add("*TCombobox*Listbox.selectBackground", ELEVATED)
+    root.option_add("*TCombobox*Listbox.selectForeground", CYAN)
     style = ttk.Style(root)
     style.theme_use("clam")
-    style.configure(".", font=("Segoe UI", 10), foreground=INK, background=BG)
-    style.configure("Note.TLabel", font=("Segoe UI", 9), foreground=MUTED)
-    style.configure("TEntry", padding=6, bordercolor=LINE)
-    style.configure("TCombobox", padding=6, bordercolor=LINE)
-    style.map("TCombobox", fieldbackground=[("readonly", "white")])
-    style.configure("TButton", background="#e1e9f6", padding=(11, 8), borderwidth=0, width=-8)
-    style.map("TButton", background=[("active", "#d4e1f8")])
-    for name, bg, active, fg in (("Primary.", BLUE, "#1741ac", "white"), ("Alert.", RED, "#8f1a36", "white"),
-                                 ("Tile.", "white", "#dfedff", INK)):
-        style.configure(name + "TButton", background=bg, foreground=fg, font=("Segoe UI", 10, "bold"))
-        style.map(name + "TButton", background=[("disabled", "#d8e1ee"), ("active", active)],
-                  foreground=[("disabled", "#616f87")])
-    style.configure("TCheckbutton", padding=4)
-    style.map("TCheckbutton", background=[("active", "#e8effb")])
-    style.configure("Heading.TLabel", font=("Segoe UI", 15, "bold"))
-    style.configure("Card.TLabel", background="white", padding=10, foreground=INK)
+    style.configure(".", font=("Segoe UI", 10), foreground=INK, background=BG, bordercolor=LINE)
+    style.configure("TFrame", background=BG)
+    style.configure("Note.TLabel", font=("Segoe UI", 9), foreground=MUTED, background=BG)
+    style.configure("TEntry", fieldbackground=SURFACE, foreground=INK, insertcolor=CYAN,
+                    bordercolor=LINE, lightcolor=LINE, darkcolor=LINE, padding=7)
+    style.map("TEntry", bordercolor=[("focus", BLUE)])
+    style.configure("TCombobox", fieldbackground=SURFACE, background=ELEVATED, foreground=INK,
+                    arrowcolor=CYAN, bordercolor=LINE, padding=6)
+    style.map("TCombobox", fieldbackground=[("readonly", SURFACE), ("disabled", DARK)],
+              foreground=[("disabled", MUTED)])
+    style.configure("TButton", background=ELEVATED, foreground=INK, padding=(12, 8),
+                    borderwidth=1, bordercolor=LINE, focusthickness=0, width=-8)
+    style.map("TButton", background=[("active", "#244068"), ("disabled", "#101b2c")],
+              foreground=[("disabled", "#566a85")])
+    for name, bg, active, fg in (("Primary.", "#2563eb", "#1d4ed8", "#ffffff"),
+                                 ("Alert.", RED, "#be123c", "#ffffff"),
+                                 ("Tile.", SURFACE, ELEVATED, INK)):
+        style.configure(name + "TButton", background=bg, foreground=fg, bordercolor=LINE,
+                        font=("Segoe UI", 10, "bold"))
+        style.map(name + "TButton", background=[("disabled", "#152338"), ("active", active)],
+                  foreground=[("disabled", "#566a85")])
+    style.configure("TMenubutton", background=ELEVATED, foreground=INK, padding=(11, 7), bordercolor=LINE)
+    style.map("TMenubutton", background=[("active", "#244068")])
+    style.configure("TCheckbutton", background=BG, foreground=INK, padding=4)
+    style.map("TCheckbutton", background=[("active", SURFACE)], indicatorcolor=[("selected", CYAN)])
+    style.configure("Heading.TLabel", font=("Segoe UI", 15, "bold"), foreground=INK, background=BG)
+    style.configure("Card.TLabel", background=SURFACE, padding=12, foreground=INK,
+                    borderwidth=1, relief="solid")
+    style.configure("TNotebook", background=BG, bordercolor=LINE)
+    style.configure("TNotebook.Tab", background=SURFACE, foreground=MUTED, padding=(10, 6))
+    style.map("TNotebook.Tab", background=[("selected", ELEVATED)], foreground=[("selected", CYAN)])
+    style.configure("Treeview", background=SURFACE, fieldbackground=SURFACE, foreground=INK, bordercolor=LINE)
+    style.configure("Treeview.Heading", background=ELEVATED, foreground=CYAN, font=("Segoe UI", 9, "bold"))
+    _apply_windows_glass(root)
 
 
 class Desktop:
@@ -141,6 +181,8 @@ class Desktop:
         self.action_speed = tk.StringVar(value=p.action_speed.title())
         self.guide_only = tk.BooleanVar(value=p.guide_only)
         self.cdp_port_var = tk.StringVar(value=str(p.cdp_port))
+        self.show_cursors = tk.BooleanVar(value=p.show_cursors)
+        self.background_badge = tk.BooleanVar(value=p.background_badge)
         self.usage_text = tk.StringVar(value="")
         self.local_stt = tk.BooleanVar(value=p.local_stt)
         self.voice = tk.StringVar(value=p.voice)
@@ -158,7 +200,7 @@ class Desktop:
         self.route_text, self.shortcut_text, self.privacy = tk.StringVar(), tk.StringVar(), tk.StringVar()
         self.readiness_text = tk.StringVar()
         self._header()
-        self.body = ttk.Frame(root, padding=(18, 6, 10, 0))
+        self.body = ttk.Frame(root, padding=(18, 8, 10, 0))
         self.body.pack(fill="both", expand=True)
         self.body.columnconfigure(0, weight=1)
         self.body.rowconfigure(0, weight=1)
@@ -192,27 +234,33 @@ class Desktop:
         self.root.after(30, self.poll)
 
     def _header(self):
-        header = self.header = tk.Frame(self.root, bg=DARK, padx=16, pady=10)
+        header = self.header = tk.Frame(self.root, bg=DARK, padx=18, pady=12)
         header.pack(fill="x")
         tk.Label(header, image=self.icon, bg=DARK).pack(side="left")
-        tk.Label(header, text="Voice-control-agent", font=("Segoe UI", 15, "bold"), fg="white",
-                 bg=DARK).pack(side="left", padx=8)
-        self.fold = tk.Button(header, text="Mini", command=self.toggle_mini, bg="#243c60", fg="white",
-                              activebackground=BLUE, activeforeground="white", relief="flat", bd=0, padx=10, pady=4)
+        tk.Label(header, text="Voice-control-agent", font=("Segoe UI", 15, "bold"), fg=INK,
+                 bg=DARK).pack(side="left", padx=10)
+        self.fold = tk.Button(header, text="Mini", command=self.toggle_mini, bg=SURFACE, fg=INK,
+                              activebackground=ELEVATED, activeforeground=CYAN, relief="flat", bd=0,
+                              highlightthickness=1, highlightbackground=LINE, padx=12, pady=5, cursor="hand2")
         self.fold.pack(side="right")
-        self.hud_btn = tk.Button(header, text="Skydive HUD", command=self.hud.toggle, bg="#1d3557", fg=CYAN,
-                                 activebackground=BLUE, activeforeground="white", relief="flat", bd=0, padx=10, pady=4)
-        self.hud_btn.pack(side="right", padx=(0, 6))
+        self.hud_btn = tk.Button(header, text="Skydive HUD", command=self.hud.toggle, bg=ELEVATED, fg=CYAN,
+                                 activebackground="#254570", activeforeground="white", relief="flat", bd=0,
+                                 highlightthickness=1, highlightbackground=LINE, padx=12, pady=5, cursor="hand2")
+        self.hud_btn.pack(side="right", padx=(0, 8))
         tk.Label(header, textvariable=self.status, font=("Segoe UI", 9, "bold"),
-                 fg=CYAN, bg=DARK).pack(side="right", padx=10)
-        self.nav = tk.Frame(self.root, bg="white")
+                 fg=CYAN, bg=DARK).pack(side="right", padx=(4, 12))
+        self.header_orb = tk.Canvas(header, width=18, height=18, bg=DARK, bd=0, highlightthickness=0)
+        self.header_orb.pack(side="right", padx=(6, 0))
+        self.header_orb_ring = self.header_orb.create_oval(2, 2, 16, 16, outline=DARK, width=1)
+        self.header_orb_dot = self.header_orb.create_oval(5, 5, 13, 13, fill=CYAN, outline=CYAN)
+        self.nav = tk.Frame(self.root, bg="#0f1b2e", padx=10, pady=4, highlightthickness=1, highlightbackground=LINE)
         self.nav.pack(fill="x")
         self.tabs = {}
         for name in TABS:
             tab = tk.Button(self.nav, text=name, command=lambda n=name: self.show(n), relief="flat",
-                            bg="white", bd=0, highlightthickness=0, padx=12, pady=10, cursor="hand2",
-                            activebackground="#dae8ff", activeforeground=BLUE, font=("Segoe UI", 10, "bold"))
-            tab.pack(side="left", expand=True, fill="x")
+                            bg="#0f1b2e", fg=MUTED, bd=0, highlightthickness=0, padx=12, pady=8, cursor="hand2",
+                            activebackground=ELEVATED, activeforeground=CYAN, font=("Segoe UI", 10, "bold"))
+            tab.pack(side="left", expand=True, fill="x", padx=2)
             self.tabs[name] = tab
 
     def _guide(self):
@@ -249,6 +297,8 @@ class Desktop:
         self.refresh_check_btn.pack(side="left")
         self.start_browser_btn = button(quick, "AI Browser", self.launch_browser)
         self.start_browser_btn.pack(side="left", padx=6)
+        self.swarm_demo_btn = button(quick, "3-Agent Swarm", self.play_swarm_demo)
+        self.swarm_demo_btn.pack(side="left")
         self.open_task_btn = button(quick, "Open Task", lambda: self.finish_guide("Task"))
         self.open_task_btn.pack(side="right")
         self.guide(0)
@@ -314,9 +364,9 @@ class Desktop:
         self.load_history()
         self.browser_btn = button(r, "AI Browser", self.launch_browser)
         self.browser_btn.pack(side="right", padx=(6, 8))
-        self.task = tk.Text(page, height=3, width=54, font=("Segoe UI", 12), wrap="word", padx=12, pady=8,
-                            relief="flat", highlightthickness=1, highlightbackground=LINE, foreground=INK,
-                            highlightcolor=BLUE, undo=True)
+        self.task = tk.Text(page, height=3, width=54, font=("Segoe UI", 12), wrap="word", padx=12, pady=10,
+                            relief="flat", highlightthickness=1, highlightbackground=LINE, bg="#101d32",
+                            fg=INK, insertbackground=CYAN, highlightcolor=BLUE, undo=True)
         self.task.pack(fill="both", expand=True, padx=(0, 8), pady=(2, 5))
         self.task.bind("<<Modified>>", self.task_changed)
         label(page, textvariable=self.route_text, foreground=BLUE, wraplength=538).pack(anchor="w", pady=3)
@@ -473,6 +523,18 @@ class Desktop:
             command=self.apply_hotkeys,
         )
         self.hotkeys_chk.pack(anchor="w")
+        self.cursors_chk = ttk.Checkbutton(
+            page,
+            text="Show live AI agent cursors & click ripples",
+            variable=self.show_cursors,
+        )
+        self.cursors_chk.pack(anchor="w")
+        self.bg_badge_chk = ttk.Checkbutton(
+            page,
+            text="Show floating background status orb when talking or acting",
+            variable=self.background_badge,
+        )
+        self.bg_badge_chk.pack(anchor="w")
         for title, var in (("Ask before every pointer or keyboard action", self.confirm),
                            ("Use native Windows control positions when available", self.hints),
                            ("Keep this panel on top", self.pin),
@@ -503,7 +565,8 @@ class Desktop:
         self.esc_label = label(r, "Esc twice stops desktop actions", mini=True)
         self.esc_label.pack(side="right", padx=10)
         self.log = ScrolledText(self.footer, font=("Consolas", 9), width=61, height=5, wrap="word", relief="flat",
-                                padx=10, pady=9, bg=DARK, fg="#dbeaff", state="disabled")
+                                padx=12, pady=10, bg=DARK, fg="#dbeaff", insertbackground=CYAN,
+                                highlightthickness=1, highlightbackground=LINE, state="disabled")
         self.log.pack(fill="both", expand=True)
         for role, color in {"Browser": "#80d2ff", "Office": "#63efb3", "Research": "#cfaeff",
                             "Developer": "#ffce72", "Supervisor": "#ff819e", "assistant": CYAN,
@@ -545,7 +608,7 @@ class Desktop:
             self.update_mode()
         self.page = name
         for tab, b in self.tabs.items():
-            b.configure(fg=BLUE if name == tab else MUTED, bg="#e4eeff" if name == tab else "white")
+            b.configure(fg=CYAN if name == tab else MUTED, bg=ELEVATED if name == tab else "#0f1b2e")
         self.pages[name].tkraise()
         self.last_visual = 0
 
@@ -605,6 +668,7 @@ class Desktop:
         self.hud_btn.configure(text=tr(lang, "btn.hud"))
         self.browser_btn.configure(text=tr(lang, "btn.browser"))
         self.start_browser_btn.configure(text=tr(lang, "btn.browser"))
+        self.swarm_demo_btn.configure(text=tr(lang, "btn.swarm_demo"))
         self.refresh_check_btn.configure(text=tr(lang, "btn.refresh_check"))
         self.open_task_btn.configure(text=tr(lang, "btn.open_task"))
         self.readiness_label.configure(text=tr(lang, "lbl.readiness"))
@@ -626,6 +690,8 @@ class Desktop:
         self.guide_chk.configure(text=tr(lang, "chk.guide"))
         self.mask_chk.configure(text=tr(lang, "chk.mask"))
         self.hotkeys_chk.configure(text=tr(lang, "chk.hotkeys"))
+        self.cursors_chk.configure(text=tr(lang, "chk.cursors"))
+        self.bg_badge_chk.configure(text=tr(lang, "chk.bg_badge"))
         self.save_keys_chk.configure(text=tr(lang, "chk.keys"))
         self.mic.configure(text=tr(lang, "btn.dictate_local" if self.local_stt.get() else "btn.dictate"))
         self.hud.apply_language(lang)
@@ -767,6 +833,8 @@ class Desktop:
                         action_speed=(self.action_speed.get().strip().title() or "Balanced"),
                         guide_only=self.guide_only.get(),
                         cdp_port=self._cdp_port(),
+                        show_cursors=self.show_cursors.get(),
+                        background_badge=self.background_badge.get(),
                         **self.limits())
         try:
             save_preferences(p)
@@ -894,6 +962,11 @@ class Desktop:
 
     def clear_overlay(self) -> None:
         self.overlay.clear()
+
+    def play_swarm_demo(self) -> None:
+        self.overlay.start_swarm_demo()
+        self.append("3-Agent Swarm animation started on screen.\n")
+        self.status.set("3-Agent Swarm")
 
     def submit_hud(self, text: str) -> None:
         clean = " ".join((text or "").split())
@@ -1137,6 +1210,7 @@ class Desktop:
         cfg.action_speed = self.action_speed.get().strip().lower() or "balanced"
         cfg.guide_only = self.guide_only.get()
         cfg.cdp_port = self._cdp_port()
+        cfg.show_cursors = self.show_cursors.get()
         app_profile = family_for(target.exe) if target else ""
         if kind in ("run", "probe", "turn", "team", "vision"):
             route = apply_profile(cfg, "" if kind in ("turn", "vision") else text, self.profile.get(),
@@ -1231,6 +1305,16 @@ class Desktop:
             self.caption.set("Connecting…")
         self.live.set(False)
         self.status.set("Listening" if kind in ("dictate", "mic_check") else "Running" if job.live else "Working")
+        if self.background_badge.get() and kind not in ("shortcut", "check", "status"):
+            if kind in (*CHAT, "dictate", "mic_check"):
+                bg_ev = {"op": "bg_status", "visible": True, "mode": "voice", "label": "Listening · Agent ready", "detail": "Talk active"}
+            elif kind == "team":
+                bg_ev = {"op": "bg_status", "visible": True, "mode": "swarm", "label": "3 Agents · Planning", "detail": "Team swarm"}
+            elif getattr(job.cfg, "guide_only", False):
+                bg_ev = {"op": "bg_status", "visible": True, "mode": "tutor", "label": "Tutor · Guiding", "detail": "No clicks sent"}
+            else:
+                bg_ev = {"op": "bg_status", "visible": True, "mode": "agent", "label": "Agent working", "detail": "Esc×2 to stop"}
+            self.overlay.apply(bg_ev)
         self.refresh()
         self.log.configure(state="normal")
         self.log.delete("1.0", "end")
@@ -1264,6 +1348,26 @@ class Desktop:
         self.log.see("end")
         self.log.configure(state="disabled")
 
+    def _draw_header_orb(self, now: float) -> None:
+        if not hasattr(self, "header_orb"):
+            return
+        active = self.stop is not None or self.overlay.state.has_visuals()
+        kind = self.job.kind if self.job else ""
+        if kind in (*CHAT, "dictate", "mic_check"):
+            color = "#34d399"
+        elif kind == "team" or self.status.get() == "3-Agent Swarm":
+            color = VIOLET
+        elif active:
+            color = CYAN
+        else:
+            color = BLUE
+        self.header_orb.itemconfigure(self.header_orb_dot, fill=color, outline=color)
+        if active and not self.reduce.get():
+            ring_color = color if math.sin(now * 4.5) > 0 else DARK
+            self.header_orb.itemconfigure(self.header_orb_ring, outline=ring_color)
+        else:
+            self.header_orb.itemconfigure(self.header_orb_ring, outline=DARK)
+
     def animate(self):
         now = time.monotonic()
         if self.started is not None:
@@ -1271,9 +1375,12 @@ class Desktop:
             elapsed = f"{seconds // 60}:{seconds % 60:02d}"
             if self.elapsed.get() != elapsed:
                 self.elapsed.set(elapsed)
-        if now - self.last_visual < .05 or (not self.compact and self.page not in ("Start", "Talk")):
+        if now - self.last_visual < .05:
             return
         self.last_visual = now
+        self._draw_header_orb(now)
+        if not self.compact and self.page not in ("Start", "Talk"):
+            return
         if not self.root.winfo_viewable():
             return
         status = self.status.get()
@@ -1288,7 +1395,7 @@ class Desktop:
         if self.compact:
             target = self.mini_wave
         elif self.page == "Start" and not testing:
-            self.hero.update_signal("Your voice, your PC", "WINDOWS    /    QUICK START", 0, not self.reduce.get())
+            self.hero.update_signal("Your voice, your PC", "WINDOWS    /    LIQUID GLASS", 0, not self.reduce.get())
             return
         else:
             target = self.hero if self.page == "Start" else self.wave
@@ -1318,6 +1425,8 @@ class Desktop:
                     self.root.destroy()
                     return
                 self.overlay.apply({"op": "clear_preview"})
+                self.overlay.apply({"op": "clear_cursors"})
+                self.overlay.apply({"op": "bg_status", "visible": False})
                 self.status.set(value)
                 if self.elapsed.get() == "0:00":
                     self.elapsed.set("")

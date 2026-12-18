@@ -127,9 +127,11 @@ def review_work(controls, voice):
     workspace = Workspace(body, refresh, load, desk.workspace.target)
     workspace.pack(fill="x")
     editor = tk.Text(body, height=5, width=50, font=("Segoe UI", 12), wrap="word",
-                     padx=10, pady=8, relief="flat", undo=True)
+                     padx=12, pady=10, relief="flat", undo=True,
+                     bg="#101d32", fg="#eef5ff", insertbackground="#60ebdd",
+                     highlightthickness=1, highlightbackground="#294469", highlightcolor="#38bdf8")
     editor.pack(fill="both", expand=True, pady=10)
-    note = ttk.Label(body, wraplength=455, justify="left", foreground="#2256cc")
+    note = ttk.Label(body, wraplength=455, justify="left", foreground="#60ebdd")
     note.pack(anchor="w")
     ttk.Label(body, style="Note.TLabel", wraplength=440, justify="left", text=(
         "The call continues while the panel is hidden. Move the mouse or press a key to interrupt live work. "
