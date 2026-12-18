@@ -45,8 +45,8 @@ class Preferences:
 
 
 _CHOICES = {
-    "provider": {"Demo offline", "OpenRouter", "ChatGPT via Codex", "OpenAI", "Google Gemini",
-                 "Anthropic", "Ollama", "LM Studio", "Custom agent"},
+    "provider": {"Demo offline", "OpenRouter", "ChatGPT via Codex", "Claude via Claude Code",
+                 "OpenAI", "Google Gemini", "Anthropic", "Ollama", "LM Studio", "Custom agent"},
     "decider": {"local", "jf", "structured"},
     "profile": {"Auto", "Fast", "Balanced", "Precision", "Astra", "Custom"},
     "voice_mode": {"GPT-Live", "OpenAI Realtime", "Selected model"},

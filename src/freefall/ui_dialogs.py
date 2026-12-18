@@ -21,6 +21,7 @@ def open_history_dialog(desk) -> None:
     db_path = Path.home() / ".freefall" / "tasks.sqlite"
     panel = tk.Toplevel(desk.root)
     panel.title("Task History")
+    panel.configure(bg="#080f1d")
     panel.transient(desk.root)
     panel.geometry("620x420")
     frame = ttk.Frame(panel, padding=14)
@@ -125,6 +126,7 @@ def open_workflows_dialog(desk) -> None:
     """Manage user-defined app workflows and safe local voice shortcuts."""
     panel = tk.Toplevel(desk.root)
     panel.title("Custom Workflows & Shortcuts")
+    panel.configure(bg="#080f1d")
     panel.transient(desk.root)
     panel.geometry("660x500")
     frame = ttk.Frame(panel, padding=14)

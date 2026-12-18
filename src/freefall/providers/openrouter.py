@@ -84,18 +84,21 @@ class OpenRouterProvider(OpenAICompatibleProvider):
         p = super().payload(messages, images, max_tokens)
         model = self.model.partition(":")[0].lower()
         gpt6 = model == "openai/gpt-6" or model.startswith(("openai/gpt-6.", "openai/gpt-6-"))
-        gpt54 = model == "openai/gpt-5.4" or model.startswith("openai/gpt-5.4-")
+        gpt5 = model.startswith("openai/gpt-5")
         claude55 = model.startswith("anthropic/claude-") and model.endswith("-5.5")
         gui_vision = model.startswith((
-            "anthropic/claude-sonnet-5",
-            "anthropic/claude-opus-5",
-            "anthropic/claude-sonnet-4",
-            "anthropic/claude-haiku-4",
+            "anthropic/claude-",
+            "openai/gpt-4",
+            "google/gemini-",
+            "x-ai/grok-4",
             "bytedance/ui-tars",
-            "qwen/qwen3-vl",
-            "qwen/qwen2.5-vl",
+            "qwen/qwen",
+            "z-ai/glm-4",
+            "meta-llama/llama-4",
+            "moonshotai/kimi-",
+            "deepseek/deepseek-v4",
         ))
-        if gpt6 or gpt54 or claude55:
+        if gpt6 or gpt5 or claude55:
             # These families omit temperature. Several variants require thinking.
             p.pop("temperature", None)
             p["reasoning"] = {"effort": "low"}
@@ -106,7 +109,7 @@ class OpenRouterProvider(OpenAICompatibleProvider):
                 for part in p["messages"][-1]["content"]:
                     if part["type"] == "image_url":
                         part["image_url"]["detail"] = "original"
-            elif images and gpt54:
+            elif images and (gpt5 or claude55):
                 for part in p["messages"][-1]["content"]:
                     if part["type"] == "image_url":
                         part["image_url"].setdefault("detail", "high")
@@ -147,8 +150,13 @@ def _vision_model(model: dict) -> bool:
     if not isinstance(arch, dict):
         return False
     inputs, outputs = arch.get("input_modalities"), arch.get("output_modalities")
-    return (isinstance(inputs, list) and "image" in inputs and "text" in inputs
-            and isinstance(outputs, list) and "text" in outputs)
+    if (isinstance(inputs, list) and "image" in inputs and "text" in inputs
+            and isinstance(outputs, list) and "text" in outputs):
+        return True
+    modality = str(arch.get("modality") or "").lower()
+    if "image" in modality and "text" in modality and ("->text" in modality or "->" not in modality):
+        return True
+    return False
 
 
 async def list_models(base_url: str = DEFAULT_URL, *, vision_only: bool = False) -> list[dict]:

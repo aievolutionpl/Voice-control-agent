@@ -5,8 +5,8 @@ import math
 import time
 import tkinter as tk
 
-NAVY = "#0d192b"
-MINT = "#60ebdd"
+NAVY = "#091322"
+MINT = "#2dd4bf"
 SKY = "#38bdf8"
 
 
@@ -15,7 +15,7 @@ class Signal(tk.Canvas):
 
     def __init__(self, parent, height=98, *, welcome=False, small=False):
         super().__init__(parent, bg=NAVY, height=height, width=32, bd=0,
-                         highlightthickness=1, highlightbackground="#294469")
+                         highlightthickness=1, highlightbackground="#243d63")
         self.welcome, self.small = welcome, small
         self.phase = 0
         self.level = 0

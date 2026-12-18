@@ -156,3 +156,58 @@ def test_direct_launch_app_scoping():
     assert Desktop._direct_launch_app("openai-compatible", "Open Notepad") is None
     assert Desktop._direct_launch_app("openai-compatible", 'launch "chrome"') is None
     assert Desktop._direct_launch_app("openrouter", "Open Notepad") is None
+
+
+def test_latest_openrouter_models_and_live_fallback():
+    from freefall.providers.openrouter import _vision_model
+
+    for slug in (
+        "anthropic/claude-opus-5.5",
+        "anthropic/claude-fable-5.2",
+        "google/gemini-4-neon",
+        "x-ai/grok-4.7",
+        "qwen/qwen3-vl-235b-a22b-instruct",
+    ):
+        assert slug in routing.OPENROUTER_COMPUTER_USE_MODELS
+        assert slug in routing.OPENROUTER_MODEL_NOTES
+
+    assert _vision_model({"architecture": {"modality": "text+image->text"}}) is True
+    assert _vision_model({"architecture": {"modality": "text->text"}}) is False
+    assert _vision_model({"architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]}}) is True
+
+    live = ["z/other", "anthropic/claude-haiku-5.5", "anthropic/claude-opus-5.5", "openai/gpt-5.4"]
+    assert routing.pick_live_openrouter_model(["test/vision"], "Open settings", "Auto") is None
+    assert routing.pick_live_openrouter_model(live, "Open settings", "Fast") == "anthropic/claude-haiku-5.5"
+    assert routing.pick_live_openrouter_model(live, "Compare invoices", "Precision") == "anthropic/claude-opus-5.5"
+    assert routing.pick_live_openrouter_model(live, "Scroll down", "Auto") == "anthropic/claude-haiku-5.5"
+
+
+def test_claude_cli_subscription_provider(monkeypatch):
+    from freefall.cli import _vendor_has_key
+    from freefall.config import Config
+    from freefall.providers import claude_cli, get_provider
+
+    assert _vendor_has_key(Config(), "claude-cli:sonnet") is True
+    prefs = preferences._validated({"provider": "Claude via Claude Code", "model": "sonnet"})
+    assert prefs.provider == "Claude via Claude Code"
+
+    prov = get_provider("claude-cli:sonnet", Config())
+    assert prov.name == "claude-cli:sonnet"
+
+    async def fake_status():
+        return "claude"
+
+    async def fake_run(args, cwd, prompt=None):
+        assert "--tools" in args and "Read" in args
+        assert (prompt is not None)
+        return 0, b'say "hello"\ndone "ok"\n', b""
+
+    monkeypatch.setattr(claude_cli, "login_status", fake_status)
+    monkeypatch.setattr(claude_cli, "_run", fake_run)
+
+    async def run_stream():
+        chunks = [c async for c in prov.stream([Message("user", "say hi")], images=[Frame(b"\xff\xd8jpg", 100, 100, 0.0)])]
+        return "".join(chunks)
+
+    out = asyncio.run(run_stream())
+    assert 'done "ok"' in out

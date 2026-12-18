@@ -107,6 +107,14 @@ class Job:
                        "api_key": "Codex is using API billing. Choose ChatGPT sign-in for a subscription."}
             log(message[status])
             return "Connected" if status == "chatgpt" else "Check sign-in"
+        if self.kind == "claude_status":
+            from .providers.claude_cli import login_status
+            status = await login_status()
+            message = {"claude": "Signed in with Claude Pro/Max. Usage counts toward your subscription.",
+                       "signed_out": "Choose Sign in with Claude to connect your subscription.",
+                       "api_key": "Claude Code is using an API key. Sign in with your Claude account for subscription use."}
+            log(message[status])
+            return "Connected" if status == "claude" else "Check sign-in"
         if self.kind == "probe":
             log(await vision_probe(self.cfg))
             return "Vision ready"

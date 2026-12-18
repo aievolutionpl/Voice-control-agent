@@ -22,7 +22,11 @@ class Workspace(ttk.Frame):
         self.picker.pack(side="left", fill="x", expand=True)
         self.recipes = ttk.Menubutton(self, text="Workflows")
         self.recipes.pack(side="right", padx=(8, 0))
-        self.menu = tk.Menu(self.recipes, tearoff=False, postcommand=self._recipes)
+        self.menu = tk.Menu(
+            self.recipes, tearoff=False, postcommand=self._recipes,
+            bg="#0f1b30", fg="#f1f6ff", activebackground="#182b49", activeforeground="#2dd4bf",
+            bd=0, relief="flat",
+        )
         self.recipes.configure(menu=self.menu)
 
     def _refresh(self):
@@ -48,7 +52,10 @@ class Workspace(ttk.Frame):
         for name, templates in TEMPLATES.items():
             if family and name not in (family, "General"):
                 continue
-            submenu = tk.Menu(self.menu, tearoff=False)
+            submenu = tk.Menu(
+                self.menu, tearoff=False, bg="#0f1b30", fg="#f1f6ff",
+                activebackground="#182b49", activeforeground="#2dd4bf", bd=0, relief="flat",
+            )
             for label, draft in templates.items():
                 if not family and name != "General":
                     draft = f"In {name if name != 'Browser' else 'the browser'}, use the current window. " + draft
@@ -70,7 +77,10 @@ class Workspace(ttk.Frame):
                     continue
                 tpls = entry.get("templates") or {}
                 if tpls:
-                    sub = tk.Menu(self.menu, tearoff=False)
+                    sub = tk.Menu(
+                        self.menu, tearoff=False, bg="#0f1b30", fg="#f1f6ff",
+                        activebackground="#182b49", activeforeground="#2dd4bf", bd=0, relief="flat",
+                    )
                     for label, draft in tpls.items():
                         sub.add_command(label=label, command=lambda text=draft: self._load(text))
                     self.menu.add_cascade(label=f"{entry.get('name', c_exe)} (custom)", menu=sub)
@@ -90,6 +100,7 @@ def review_work(controls, voice):
     desk = controls.desk
     panel = controls.review = tk.Toplevel(desk.root)
     panel.title("Work during a call")
+    panel.configure(bg="#080f1d")
     panel.transient(desk.root)
     body = ttk.Frame(panel, padding=18)
     body.pack(fill="both", expand=True)

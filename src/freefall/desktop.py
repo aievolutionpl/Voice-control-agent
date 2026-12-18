@@ -32,6 +32,7 @@ from .keystore import clear_all_secrets, is_supported as keystore_supported, loa
 from .os_tools import resolve_app
 from .overlay import ScreenOverlay, SkydiveHUD
 from .preferences import Preferences, clear_history, load_preferences, recent_tasks, remember_task, save_preferences
+from .providers.claude_cli import CLAUDE_CLI_MODELS
 from .quick_actions import ACTIONS, QuickAction, exact_action, window_action
 from .routing import (
     OPENROUTER_COMPUTER_USE_MODELS,
@@ -40,6 +41,7 @@ from .routing import (
     PROFILES,
     PROVIDERS,
     apply_profile,
+    pick_live_openrouter_model,
     prioritize_openrouter_models,
     profiles_for,
     select_model,
@@ -50,9 +52,9 @@ from .ui_dialogs import open_history_dialog, open_workflows_dialog
 from .usage import SessionUsage
 from .workspace_ui import Workspace
 
-INK, BLUE, MUTED, BG, LINE = "#eef5ff", "#38bdf8", "#94acc9", "#0c1626", "#294469"
-SURFACE, ELEVATED = "#132238", "#1b3152"
-DARK, CYAN, RED, VIOLET = "#08101d", "#60ebdd", "#e11d48", "#a78bfa"
+INK, BLUE, MUTED, BG, LINE = "#f1f6ff", "#38bdf8", "#8fa7c9", "#080f1d", "#243d63"
+SURFACE, ELEVATED = "#0f1b30", "#182b49"
+DARK, CYAN, RED, VIOLET = "#050912", "#2dd4bf", "#e11d48", "#818cf8"
 DEMO = "Move the pointer, click and type a greeting in a simulation."
 TABS = ("Start", "Talk", "Task", "Shortcuts", "Models", "Controls")
 MODES = {"GPT-Live": "gpt_live", "OpenAI Realtime": "realtime", "Selected model": "turn"}
@@ -109,34 +111,49 @@ def style_window(root):
     root.option_add("*TCombobox*Listbox.selectForeground", CYAN)
     style = ttk.Style(root)
     style.theme_use("clam")
-    style.configure(".", font=("Segoe UI", 10), foreground=INK, background=BG, bordercolor=LINE)
+    style.configure(".", font=("Segoe UI", 10), foreground=INK, background=BG, bordercolor=LINE,
+                    troughcolor=DARK, selectbackground=ELEVATED, selectforeground=CYAN)
     style.configure("TFrame", background=BG)
+    style.configure("Card.TFrame", background=SURFACE, bordercolor=LINE, relief="solid", borderwidth=1)
+    style.configure("TLabel", font=("Segoe UI", 10), foreground=INK, background=BG)
     style.configure("Note.TLabel", font=("Segoe UI", 9), foreground=MUTED, background=BG)
     style.configure("TEntry", fieldbackground=SURFACE, foreground=INK, insertcolor=CYAN,
+                    selectbackground="#23416e", selectforeground="#ffffff",
                     bordercolor=LINE, lightcolor=LINE, darkcolor=LINE, padding=7)
-    style.map("TEntry", bordercolor=[("focus", BLUE)])
+    style.map("TEntry", bordercolor=[("focus", BLUE), ("!focus", LINE)],
+              fieldbackground=[("disabled", DARK)])
     style.configure("TCombobox", fieldbackground=SURFACE, background=ELEVATED, foreground=INK,
-                    arrowcolor=CYAN, bordercolor=LINE, padding=6)
+                    arrowcolor=CYAN, bordercolor=LINE, lightcolor=LINE, darkcolor=LINE,
+                    selectbackground=SURFACE, selectforeground=INK, padding=6)
     style.map("TCombobox", fieldbackground=[("readonly", SURFACE), ("disabled", DARK)],
-              foreground=[("disabled", MUTED)])
-    style.configure("TButton", background=ELEVATED, foreground=INK, padding=(12, 8),
-                    borderwidth=1, bordercolor=LINE, focusthickness=0, width=-8)
-    style.map("TButton", background=[("active", "#244068"), ("disabled", "#101b2c")],
-              foreground=[("disabled", "#566a85")])
-    for name, bg, active, fg in (("Primary.", "#2563eb", "#1d4ed8", "#ffffff"),
-                                 ("Alert.", RED, "#be123c", "#ffffff"),
-                                 ("Tile.", SURFACE, ELEVATED, INK)):
-        style.configure(name + "TButton", background=bg, foreground=fg, bordercolor=LINE,
+              foreground=[("disabled", MUTED)], bordercolor=[("focus", BLUE)])
+    style.configure("TButton", background=ELEVATED, foreground=INK, padding=(13, 8),
+                    relief="flat", borderwidth=1, bordercolor="#294670",
+                    lightcolor=ELEVATED, darkcolor=ELEVATED, focuscolor=BLUE, focusthickness=0, width=-8)
+    style.map("TButton", background=[("active", "#223b63"), ("disabled", "#0d1729")],
+              foreground=[("disabled", "#566a85")], bordercolor=[("active", BLUE)])
+    for name, bg, active, fg, border in (
+        ("Primary.", "#2563eb", "#3b82f6", "#ffffff", "#3b82f6"),
+        ("Accent.", "#0d9488", "#14b8a6", "#ffffff", "#2dd4bf"),
+        ("Alert.", RED, "#f43f5e", "#ffffff", "#fb7185"),
+        ("Tile.", "#111f38", "#1c3359", INK, LINE),
+    ):
+        style.configure(name + "TButton", background=bg, foreground=fg, bordercolor=border,
+                        lightcolor=bg, darkcolor=bg, relief="flat", borderwidth=1,
                         font=("Segoe UI", 10, "bold"))
-        style.map(name + "TButton", background=[("disabled", "#152338"), ("active", active)],
-                  foreground=[("disabled", "#566a85")])
-    style.configure("TMenubutton", background=ELEVATED, foreground=INK, padding=(11, 7), bordercolor=LINE)
-    style.map("TMenubutton", background=[("active", "#244068")])
-    style.configure("TCheckbutton", background=BG, foreground=INK, padding=4)
-    style.map("TCheckbutton", background=[("active", SURFACE)], indicatorcolor=[("selected", CYAN)])
+        style.map(name + "TButton", background=[("disabled", "#132036"), ("active", active)],
+                  foreground=[("disabled", "#566a85")], bordercolor=[("active", fg)])
+    style.configure("TMenubutton", background=ELEVATED, foreground=INK, padding=(11, 7),
+                    bordercolor=LINE, lightcolor=ELEVATED, darkcolor=ELEVATED, arrowcolor=CYAN)
+    style.map("TMenubutton", background=[("active", "#223b63")])
+    style.configure("TCheckbutton", background=BG, foreground=INK, padding=5,
+                    indicatorbackground=SURFACE, indicatorforeground=CYAN, indicatorrelief="flat")
+    style.map("TCheckbutton", background=[("active", "#0c172b")],
+              indicatorbackground=[("selected", CYAN), ("!selected", SURFACE)],
+              indicatorcolor=[("selected", CYAN), ("!selected", SURFACE)])
     style.configure("Heading.TLabel", font=("Segoe UI", 15, "bold"), foreground=INK, background=BG)
     style.configure("Card.TLabel", background=SURFACE, padding=12, foreground=INK,
-                    borderwidth=1, relief="solid")
+                    borderwidth=1, relief="solid", bordercolor=LINE)
     style.configure("TNotebook", background=BG, bordercolor=LINE)
     style.configure("TNotebook.Tab", background=SURFACE, foreground=MUTED, padding=(10, 6))
     style.map("TNotebook.Tab", background=[("selected", ELEVATED)], foreground=[("selected", CYAN)])
@@ -163,6 +180,9 @@ class Desktop:
         self.output, self.muted = Output(), threading.Event()
         self.stop = self.job = None
         self.router_models = None
+        self._auto_check_after: str | None = None
+        self._last_auto_key = ""
+        self.model_filter = tk.StringVar()
         self.closing = self.compact = False
         self.previous_task = ""
         self.last_phrase = self.last_proposal = ""
@@ -269,12 +289,12 @@ class Desktop:
         self.header_orb.pack(side="right", padx=(6, 0))
         self.header_orb_ring = self.header_orb.create_oval(2, 2, 16, 16, outline=DARK, width=1)
         self.header_orb_dot = self.header_orb.create_oval(5, 5, 13, 13, fill=CYAN, outline=CYAN)
-        self.nav = tk.Frame(self.root, bg="#0f1b2e", padx=10, pady=4, highlightthickness=1, highlightbackground=LINE)
+        self.nav = tk.Frame(self.root, bg="#0c1729", padx=10, pady=4, highlightthickness=1, highlightbackground=LINE)
         self.nav.pack(fill="x")
         self.tabs = {}
         for name in TABS:
             tab = tk.Button(self.nav, text=name, command=lambda n=name: self.show(n), relief="flat",
-                            bg="#0f1b2e", fg=MUTED, bd=0, highlightthickness=0, padx=12, pady=8, cursor="hand2",
+                            bg="#0c1729", fg=MUTED, bd=0, highlightthickness=0, padx=12, pady=8, cursor="hand2",
                             activebackground=ELEVATED, activeforeground=CYAN, font=("Segoe UI", 10, "bold"))
             tab.pack(side="left", expand=True, fill="x", padx=2)
             self.tabs[name] = tab
@@ -478,18 +498,22 @@ class Desktop:
         self.deciders = field(r, "Action checks", self.decision, DECIDERS, 16)
         self.deciders.bind("<<ComboboxSelected>>", lambda _: self.refresh())
         r = row(page)
-        self.model_box = field(r, "Model ID  ·  choose Custom to edit", self.model, values=[], width=30)
+        self.model_box = field(r, "Model ID  ·  choose Custom to edit", self.model, values=[], width=28)
         self.model_box.bind("<<ComboboxSelected>>", self.model_changed)
         self.model_box.bind("<KeyRelease>", self.model_changed)
-        self.jf_box = field(r, "TypeSafe Jev key", self.jf_key, width=16, secret=True)
+        self.model_filter_box = field(r, "Filter models  ·  e.g. claude, gpt, :free", self.model_filter, width=16)
+        self.model_filter_box.bind("<KeyRelease>", lambda _: self._refresh_model_values())
+        self.jf_box = field(r, "TypeSafe Jev key", self.jf_key, width=15, secret=True)
         self.key_row = row(page)
         self.key_box = field(self.key_row, "Provider API key  ·  session only", self.key, secret=True)
-        self.check = button(self.key_row, "Check API", lambda: self.start("check"))
-        self.login = button(self.key_row, "Sign in with ChatGPT", self.sign_in)
-        self.account = button(self.key_row, "Check sign-in", lambda: self.start("status"))
+        self.key_box.bind("<KeyRelease>", self._on_key_edited)
+        self.check = button(self.key_row, "Check API", lambda: self.start("check"), "Accent.")
+        self.login = button(self.key_row, "Sign in with ChatGPT", self.sign_in, "Accent.")
+        self.account = button(self.key_row, "Check sign-in", self.check_signin)
+        self.cli_help = button(self.key_row, "Copy CLI install", self.copy_cli_install)
         self.address_row = ttk.Frame(page)
         self.address = field(self.address_row, "Trusted API base URL  ·  e.g. http://localhost:8000/v1", self.endpoint, width=36)
-        self.model_note = label(page, mini=True, wraplength=540)
+        self.model_note = label(page, mini=True, wraplength=560)
         self.model_note.pack(anchor="w", pady=6)
         self.save_keys_chk = ttk.Checkbutton(
             page,
@@ -637,7 +661,7 @@ class Desktop:
             self.update_mode()
         self.page = name
         for tab, b in self.tabs.items():
-            b.configure(fg=CYAN if name == tab else MUTED, bg=ELEVATED if name == tab else "#0f1b2e")
+            b.configure(fg=CYAN if name == tab else MUTED, bg=ELEVATED if name == tab else "#0c1729")
         self.pages[name].tkraise()
         self.last_visual = 0
 
@@ -778,8 +802,63 @@ class Desktop:
         self.refresh_readiness()
         if loaded:
             self.append(f"Loaded environment variables: {', '.join(loaded)}.\n")
+            if vendor == "openrouter" and self.key.get().strip().startswith("sk-or-"):
+                self._auto_voice_for_openrouter()
+                self._schedule_openrouter_check(delay_ms=60)
         else:
             self.append(f"No matching environment variables found for {self.vendor.get()}.\n")
+
+    def _openrouter_model_values(self) -> list[str]:
+        models = prioritize_openrouter_models(self.router_models)
+        flt = self.model_filter.get().strip().lower()
+        if flt:
+            tokens = flt.split()
+            models = [m for m in models if all(tok in m.lower() for tok in tokens)]
+        return models
+
+    def _refresh_model_values(self) -> None:
+        if self.provider() == "openrouter":
+            self.model_box.configure(values=self._openrouter_model_values())
+
+    def _auto_voice_for_openrouter(self) -> None:
+        if (
+            self.provider() == "openrouter"
+            and self.voice_mode.get() == "GPT-Live"
+            and not self.voice_key.get().strip()
+            and not os.environ.get("OPENAI_API_KEY")
+        ):
+            self.voice_mode.set("Selected model")
+            self.append("Talk switched to Selected model so voice works directly with your OpenRouter key.\n")
+
+    def _on_key_edited(self, _event=None) -> None:
+        if self.provider() != "openrouter" or self.stop:
+            return
+        key = self.key.get().strip()
+        if key.startswith("sk-or-") and len(key) >= 16 and key != self._last_auto_key:
+            self._auto_voice_for_openrouter()
+            self._schedule_openrouter_check(delay_ms=450)
+
+    def _schedule_openrouter_check(self, delay_ms: int = 450) -> None:
+        if self._auto_check_after is not None:
+            try:
+                self.root.after_cancel(self._auto_check_after)
+            except tk.TclError:
+                pass
+            self._auto_check_after = None
+        if not self.closing:
+            self._auto_check_after = self.root.after(delay_ms, self._run_auto_openrouter_check)
+
+    def _run_auto_openrouter_check(self) -> None:
+        self._auto_check_after = None
+        if self.closing or self.stop or self.provider() != "openrouter":
+            return
+        key = self.key.get().strip()
+        if not (key.startswith("sk-or-") and len(key) >= 16) or key == self._last_auto_key:
+            return
+        self._last_auto_key = key
+        if self.remember_keys.get() and keystore_supported():
+            save_secret("openrouter", key)
+        self.start("check")
 
     def detect_local_ai(self):
         if self.stop:
@@ -917,6 +996,8 @@ class Desktop:
         vendor, default = split_spec(PROVIDERS[self.vendor.get()])
         if not initial:
             self.key.set("")
+            self._last_auto_key = ""
+            self.model_filter.set("")
             self.profile.set("Auto")
             self.model.set(default)
             self.decision.set("Local rules")
@@ -929,6 +1010,9 @@ class Desktop:
             self.set_task(self.previous_task)
         self.live.set(False)
         self.refresh()
+        if not initial and vendor == "openrouter" and self.key.get().strip().startswith("sk-or-"):
+            self._auto_voice_for_openrouter()
+            self._schedule_openrouter_check(delay_ms=100)
 
     def model_changed(self, event=None):
         if event is not None:
@@ -952,11 +1036,12 @@ class Desktop:
         vendor = self.provider()
         jev = self.decision.get() == "TypeSafe Jev"
         notes = {
-            "codex": "Requires the official Codex CLI and an eligible ChatGPT plan. Voice API usage is billed separately.",
+            "codex": "Uses your ChatGPT Plus/Pro subscription via Codex CLI. Voice API usage is billed separately.",
+            "claude-cli": "Uses your Claude Pro/Max subscription via Claude Code CLI (`claude auth login`). No Anthropic API billing.",
             "ollama": "Start Ollama locally and enter the name of an installed vision model.",
             "lmstudio": "Start the local server in LM Studio and enter the loaded vision model ID.",
             "fake": "Pick a provider for your own tasks. Shortcuts work offline with no key.",
-            "openrouter": "Curated Computer-Use models listed by default. Check API verifies your key and fetches full catalog.",
+            "openrouter": "Paste your sk-or- key to auto-verify and load all vision & Computer-Use models (use Filter to search).",
             "openai-compatible": "Use a trusted Chat Completions server. Remote servers require HTTPS.",
         }
         chosen = self.model.get().strip().removeprefix("openrouter:")
@@ -985,8 +1070,16 @@ class Desktop:
             self.route_text.set("Check the selected window")
             self.privacy.set(str(exc))
             return
-        route = select_model(vendor, self.text(), self.profile.get(), self.model.get(), app_profile=app_profile)
-        if self.profile.get() != "Custom" and vendor in PRESETS:
+        prof = self.profile.get()
+        manual = self.model.get()
+        if (vendor == "openrouter" and prof != "Custom" and self.router_models is not None
+                and PRESETS["openrouter"][1] not in self.router_models):
+            live_slug = pick_live_openrouter_model(self.router_models, self.text(), prof)
+            if live_slug:
+                prof, manual = "Custom", live_slug
+                self.model.set(live_slug)
+        route = select_model(vendor, self.text(), prof, manual, app_profile=app_profile)
+        if prof != "Custom" and vendor in PRESETS:
             self.model.set(route.model)
         direct_app = None if (demo or exact or target) else self._direct_launch_app(vendor, self.text())
         if demo:
@@ -1064,20 +1157,32 @@ class Desktop:
     def refresh(self):
         vendor = self.provider()
         busy, demo = self.stop is not None, vendor == "fake"
-        custom, codex, router = vendor == "openai-compatible", vendor == "codex", vendor == "openrouter"
+        custom = vendor == "openai-compatible"
+        codex, claude_sub = vendor == "codex", vendor == "claude-cli"
+        router = vendor == "openrouter"
         jev = self.decision.get() == "TypeSafe Jev"
         profiles = profiles_for(vendor, self.router_models if router else None)
         self.profiles.configure(values=profiles)
         if self.profile.get() not in profiles:
             self.profile.set("Custom" if self.profile.get() == "Astra" else profiles[0])
-        self.model_box.configure(
-            values=prioritize_openrouter_models(self.router_models) if router else PRESETS.get(vendor, [])
-        )
-        for widget in (self.check, self.login, self.account, self.key_box.master, self.address_row):
+        if router:
+            values = self._openrouter_model_values()
+        elif claude_sub:
+            values = CLAUDE_CLI_MODELS
+        else:
+            values = PRESETS.get(vendor, [])
+        self.model_box.configure(values=values)
+        if router:
+            self.model_filter_box.master.pack(before=self.jf_box.master, side="left", expand=True, fill="x", padx=(0, 8))
+        else:
+            self.model_filter_box.master.pack_forget()
+        for widget in (self.check, self.login, self.account, self.cli_help, self.key_box.master, self.address_row):
             widget.pack_forget()
-        if codex:
+        if codex or claude_sub:
+            self.login.configure(text="Sign in with Claude" if claude_sub else "Sign in with ChatGPT")
             self.login.pack(side="left")
             self.account.pack(side="left", padx=8)
+            self.cli_help.pack(side="left")
         elif vendor not in ("fake", "ollama", "lmstudio"):
             self.key_box.master.pack(side="left", fill="x", expand=True, padx=(0, 8))
             if router:
@@ -1147,7 +1252,7 @@ class Desktop:
         set_enabled(self.body)
         set_enabled(self.bar)
         if not busy:
-            if not demo and self.profile.get() == "Custom":
+            if not demo and (self.profile.get() == "Custom" or vendor not in PRESETS):
                 self.model_box.configure(state="normal")
             if vendor not in PRESETS:
                 self.profiles.configure(state="disabled")
@@ -1222,14 +1327,36 @@ class Desktop:
                 self.show("Task")
 
     def sign_in(self):
-        from .providers.codex import launch_login
         from .providers import ProviderError
 
+        vendor = self.provider()
         try:
-            launch_login()
-            self.append("Complete ChatGPT sign-in in the Codex window, then select Check sign-in.\n")
+            if vendor == "claude-cli":
+                from .providers.claude_cli import launch_login as claude_login
+                claude_login()
+                self.append("Complete Claude sign-in in the terminal window, then select Check sign-in.\n")
+            else:
+                from .providers.codex import launch_login
+                launch_login()
+                self.append("Complete ChatGPT sign-in in the Codex window, then select Check sign-in.\n")
         except (ProviderError, OSError) as exc:
-            messagebox.showerror("Codex sign-in", str(exc))
+            messagebox.showerror("Subscription sign-in", str(exc))
+
+    def check_signin(self):
+        self.start("claude_status" if self.provider() == "claude-cli" else "status")
+
+    def copy_cli_install(self):
+        cmd = (
+            "npm install -g @anthropic-ai/claude-code"
+            if self.provider() == "claude-cli"
+            else "npm install -g @openai/codex"
+        )
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(cmd)
+        except tk.TclError:
+            pass
+        self.append(f"CLI install command copied to clipboard: {cmd}\n")
 
     @staticmethod
     def _direct_launch_app(vendor: str, text: str):
@@ -1273,7 +1400,15 @@ class Desktop:
             endpoint = self.endpoint.get().strip()
             if not endpoint:
                 raise ValueError("Enter the base URL in Models.")
-        cfg = DesktopConfig(vendor + ":" + self.model.get().strip(), self.key.get().strip(), self.screens.current(),
+        chosen_model = self.model.get().strip()
+        prof = self.profile.get()
+        if (vendor == "openrouter" and prof != "Custom" and self.router_models is not None
+                and PRESETS["openrouter"][1] not in self.router_models):
+            live_slug = pick_live_openrouter_model(self.router_models, "" if kind in ("turn", "vision") else text, prof)
+            if live_slug:
+                chosen_model = live_slug
+                prof = "Custom"
+        cfg = DesktopConfig(vendor + ":" + chosen_model, self.key.get().strip(), self.screens.current(),
                             decider=DECIDERS[self.decision.get()], jf_key=self.jf_key.get().strip(),
                             endpoint=endpoint, voice_key=self.voice_key.get().strip())
         for name, value in self.limits().items():
@@ -1286,7 +1421,7 @@ class Desktop:
         cfg.show_cursors = self.show_cursors.get()
         app_profile = family_for(target.exe) if target else ""
         if kind in ("run", "probe", "turn", "team", "vision"):
-            route = apply_profile(cfg, "" if kind in ("turn", "vision") else text, self.profile.get(),
+            route = apply_profile(cfg, "" if kind in ("turn", "vision") else text, prof,
                                   self.router_models if vendor == "openrouter" else None,
                                   app_profile=app_profile)
             if (vendor == "openrouter" and self.router_models is not None and route.model == PRESETS[vendor][-1]
@@ -1569,8 +1704,15 @@ class Desktop:
                         self.caption.set("Listening…")
             elif kind == "models":
                 self.router_models = value
-                if self.model.get().removeprefix("openrouter:") not in value:
+                current = self.model.get().removeprefix("openrouter:")
+                best = pick_live_openrouter_model(value, self.text(), self.profile.get())
+                if current not in value and best:
+                    self.profile.set("Custom")
+                    self.model.set(best)
+                    self.append(f"Selected latest OpenRouter vision model: {best}.\n")
+                elif current not in value:
                     self.append("This model is absent from the catalog. Use Custom to select another.\n")
+                self._refresh_model_values()
             elif kind == "draft":
                 if self.compact:
                     self.toggle_mini()
@@ -1658,12 +1800,14 @@ class Desktop:
         if self.stop:
             self.cancel_task()
         else:
-            if self._poll_after is not None:
-                try:
-                    self.root.after_cancel(self._poll_after)
-                except tk.TclError:
-                    pass
-                self._poll_after = None
+            for attr in ("_poll_after", "_auto_check_after"):
+                tid = getattr(self, attr, None)
+                if tid is not None:
+                    try:
+                        self.root.after_cancel(tid)
+                    except tk.TclError:
+                        pass
+                    setattr(self, attr, None)
             if self.hotkeys is not None:
                 self.hotkeys.stop()
             for fn in (self.hud.close, self.overlay.destroy, self.root.quit, self.root.destroy):

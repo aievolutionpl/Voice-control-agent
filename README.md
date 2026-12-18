@@ -83,9 +83,10 @@ You can use one provider for speech and another for desktop work. Start with **L
 | --- | --- | --- |
 | Local shortcuts, demo or mic check | No key | **Start** or **Shortcuts** |
 | Live conversation and desktop tasks with one account | [OpenAI API key](https://platform.openai.com/api-keys) with billing and access to both models | **Models → OpenAI** shares the key with **Talk → GPT-Live** or **OpenAI Realtime** |
-| Desktop work and turn-by-turn chat with one OpenRouter key | [OpenRouter key](https://openrouter.ai/keys) and credits | **Models → OpenRouter → Check API**, then **Talk → Selected model**. Windows reads replies aloud and pauses the mic during playback. |
+| Desktop work and turn-by-turn chat with one OpenRouter key | [OpenRouter key](https://openrouter.ai/keys) and credits | Paste `sk-or-…` under **Models → OpenRouter**: auto-verifies key, loads & filters 260+ vision/Computer-Use models (`Claude 5.5/Fable`, `GPT-5.4/6`, `Gemini 4`, `Grok 4.7`, `UI-TARS`, `Qwen3-VL`), and sets **Talk → Selected model** automatically. |
 | GPT-Live or Realtime with an OpenRouter planner | Both keys | Enter OpenRouter in **Models** and OpenAI in **Talk** |
 | Use a ChatGPT subscription for desktop planning | Eligible plan and [Codex CLI](https://developers.openai.com/codex/cli/) | **Models → ChatGPT via Codex → Sign in with ChatGPT → Check sign-in**. Leave the ID at `default`. [Guide](WINDOWS.md#chatgpt-via-codex) |
+| Use a Claude Pro / Max subscription for desktop planning | Claude Pro/Max and [Claude Code CLI](https://code.claude.com/) | **Models → Claude via Claude Code → Sign in with Claude → Check sign-in** (uses `sonnet`/`opus`/`haiku` without API billing). |
 | Gemini or Claude for screen tasks | [Google](https://aistudio.google.com/apikey) or [Anthropic](https://console.anthropic.com/settings/keys) API key | Choose that provider in **Models** and select a vision model |
 | Local or self-hosted desktop planning | An image-capable model running locally, or a dedicated server key if required | Choose **Ollama**, **LM Studio** or [Custom agent](WINDOWS.md#custom-agent), or click **Detect local AI**. |
 | Optional Jev decisions | `TYPESAFE_API_KEY` | **Models → Action checks → TypeSafe Jev** |

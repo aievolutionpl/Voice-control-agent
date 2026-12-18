@@ -27,6 +27,7 @@ PROVIDERS = {
     "Demo offline": "fake:demo",
     "OpenRouter": "openrouter:" + PRESETS["openrouter"][1],
     "ChatGPT via Codex": "codex:default",
+    "Claude via Claude Code": "claude-cli:sonnet",
     "OpenAI": "openai:" + PRESETS["openai"][1],
     "Google Gemini": "gemini:" + PRESETS["gemini"][1],
     "Anthropic": "anthropic:" + PRESETS["anthropic"][1],
@@ -36,33 +37,143 @@ PROVIDERS = {
 }
 OPENROUTER_COMPUTER_USE_MODELS: tuple[str, ...] = (
     *PRESETS["openrouter"],
+    "anthropic/claude-opus-5.5",
+    "anthropic/claude-sonnet-5.5",
+    "anthropic/claude-fable-5.2",
+    "anthropic/claude-haiku-5.5",
     "anthropic/claude-sonnet-5",
     "anthropic/claude-opus-5",
+    "anthropic/claude-opus-4.6",
+    "anthropic/claude-sonnet-4.6",
     "anthropic/claude-sonnet-4.5",
     "anthropic/claude-haiku-4.5",
     "openai/gpt-5.4",
+    "openai/gpt-5.3",
+    "openai/gpt-5.2",
+    "openai/gpt-5",
+    "openai/gpt-4.1",
     "openai/gpt-4o",
+    "google/gemini-4-neon",
+    "google/gemini-4-carbon",
+    "google/gemini-3.8-flash",
+    "google/gemini-3.5-flash-lite",
+    "google/gemini-3-pro-preview",
+    "google/gemini-3-flash-preview",
+    "google/gemini-2.5-pro",
+    "google/gemini-2.5-flash",
+    "x-ai/grok-4.7",
+    "x-ai/grok-4.1-fast",
+    "x-ai/grok-4",
     "bytedance/ui-tars-1.5-7b",
+    "qwen/qwen3-vl-235b-a22b-instruct",
     "qwen/qwen3-vl-32b-instruct",
     "qwen/qwen2.5-vl-72b-instruct",
     "qwen/qwen2.5-vl-7b-instruct:free",
-    "google/gemini-2.5-pro",
-    "google/gemini-2.5-flash",
+    "z-ai/glm-4.6v",
+    "deepseek/deepseek-v4.1-flash",
+    "meta-llama/llama-4-maverick",
+    "moonshotai/kimi-k3.1-pro",
 )
 OPENROUTER_MODEL_NOTES: dict[str, str] = {
+    "anthropic/claude-opus-5.5": "Flagship Computer Use · #1 precision for complex multi-step GUI workflows.",
+    "anthropic/claude-sonnet-5.5": "Balanced Computer Use · fast, accurate OS & browser automation.",
+    "anthropic/claude-fable-5.2": "Trending Flagship · top coding, UI layout & multi-step control.",
+    "anthropic/claude-haiku-5.5": "Fast Vision · crisp rapid clicks & low latency.",
     "anthropic/claude-sonnet-5": "Computer Use · strong GUI clicking, multi-step OS & browser control.",
     "anthropic/claude-opus-5": "Computer Use Flagship · highest accuracy for complex desktop tasks.",
+    "anthropic/claude-opus-4.6": "Precision Vision · deep reasoning and reliable GUI planning.",
+    "anthropic/claude-sonnet-4.6": "Computer Use · balanced speed & desktop GUI accuracy.",
     "anthropic/claude-sonnet-4.5": "Computer Use · reliable GUI navigation and coding flows.",
     "anthropic/claude-haiku-4.5": "Fast Vision · responsive quick GUI steps.",
     "openai/gpt-5.4": "Flagship Vision · crisp UI reading and multi-step planning.",
+    "openai/gpt-5.3": "Multimodal Vision · fast screen reading & commands.",
+    "openai/gpt-5.2": "Multimodal Vision · reliable GUI + reasoning balance.",
+    "openai/gpt-5": "OpenAI Vision · versatile desktop control.",
+    "openai/gpt-4.1": "High-Detail Vision · crisp UI text & coordinate precision.",
     "openai/gpt-4o": "Multimodal Vision · broad compatibility and steady GUI speed.",
+    "google/gemini-4-neon": "Gemini 4 Flagship · ultra-strong screen comprehension & long context.",
+    "google/gemini-4-carbon": "Gemini 4 Balanced · fast multimodal desktop + browser agent.",
+    "google/gemini-3.8-flash": "Gemini 3.8 Flash · fast low-cost interactive control.",
+    "google/gemini-3.5-flash-lite": "Gemini Lite · near-instant navigation & quick actions.",
+    "google/gemini-3-pro-preview": "Gemini 3 Pro · strong visual reasoning across complex apps.",
+    "google/gemini-3-flash-preview": "Gemini 3 Flash · speedy vision interaction.",
+    "google/gemini-2.5-pro": "Large Context Vision · deep UI + browser page comprehension.",
+    "google/gemini-2.5-flash": "Ultra-Fast Vision · low-latency interactive control.",
+    "x-ai/grok-4.7": "Grok 4.7 Vision · flagship reasoning & desktop screen understanding.",
+    "x-ai/grok-4.1-fast": "Grok 4.1 Fast · high-speed vision control.",
+    "x-ai/grok-4": "Grok 4 · multimodal desktop analysis.",
     "bytedance/ui-tars-1.5-7b": "Dedicated GUI Agent · trained specifically for desktop Computer Use.",
+    "qwen/qwen3-vl-235b-a22b-instruct": "Frontier Open-Weight VL · top UI grounding & OCR accuracy.",
     "qwen/qwen3-vl-32b-instruct": "GUI Vision · strong UI coordinate grounding and OCR.",
     "qwen/qwen2.5-vl-72b-instruct": "Large Vision VL · detailed screen & document parsing.",
     "qwen/qwen2.5-vl-7b-instruct:free": "Free Vision Tier · test OpenRouter Computer Use at zero token cost.",
-    "google/gemini-2.5-pro": "Large Context Vision · deep UI + browser page comprehension.",
-    "google/gemini-2.5-flash": "Ultra-Fast Vision · low-latency interactive control.",
+    "z-ai/glm-4.6v": "GLM-4.6V Vision · strong UI parsing & fast execution.",
+    "deepseek/deepseek-v4.1-flash": "DeepSeek V4.1 Flash · ultra-cheap high-speed agent loop.",
+    "meta-llama/llama-4-maverick": "Llama 4 Maverick · multimodal open-weight vision.",
+    "moonshotai/kimi-k3.1-pro": "Kimi K3.1 Pro · long-context multimodal reasoning.",
 }
+
+_FAST_LIVE_OPENROUTER = (
+    "anthropic/claude-haiku-5.5",
+    "google/gemini-3.8-flash",
+    "google/gemini-2.5-flash",
+    "x-ai/grok-4.1-fast",
+    "anthropic/claude-haiku-4.5",
+    "bytedance/ui-tars-1.5-7b",
+    "qwen/qwen3-vl-32b-instruct",
+    "qwen/qwen2.5-vl-7b-instruct:free",
+)
+_BALANCED_LIVE_OPENROUTER = (
+    "anthropic/claude-sonnet-5.5",
+    "anthropic/claude-fable-5.2",
+    "openai/gpt-5.4",
+    "anthropic/claude-sonnet-5",
+    "anthropic/claude-sonnet-4.6",
+    "anthropic/claude-sonnet-4.5",
+    "google/gemini-4-carbon",
+    "openai/gpt-4o",
+    "google/gemini-2.5-pro",
+    "x-ai/grok-4.7",
+    "qwen/qwen3-vl-235b-a22b-instruct",
+)
+_PRECISION_LIVE_OPENROUTER = (
+    "anthropic/claude-opus-5.5",
+    "anthropic/claude-fable-5.2",
+    "google/gemini-4-neon",
+    "anthropic/claude-opus-5",
+    "anthropic/claude-opus-4.6",
+    "openai/gpt-5.4",
+    "anthropic/claude-sonnet-5.5",
+    "x-ai/grok-4.7",
+)
+
+
+def pick_live_openrouter_model(available: list[str] | tuple[str, ...] | None, task: str = "", profile: str = "Auto") -> str | None:
+    """Choose the best available real OpenRouter vision model from a live catalog."""
+    if not available:
+        return None
+    avail_set = set(available)
+    chosen_tier = profile
+    if chosen_tier == "Auto":
+        clean = task.strip()
+        if risk_level(clean) > 0 or len(clean.split()) > 22 or _COMPLEX.search(clean):
+            chosen_tier = "Precision"
+        elif _SIMPLE.search(clean) and len(clean.split()) <= 7 and not re.search(r"\b(and|or|i|oraz)\b", clean, re.I):
+            chosen_tier = "Fast"
+        else:
+            chosen_tier = "Balanced"
+    pools = {
+        "Fast": _FAST_LIVE_OPENROUTER + _BALANCED_LIVE_OPENROUTER,
+        "Precision": _PRECISION_LIVE_OPENROUTER + _BALANCED_LIVE_OPENROUTER,
+        "Astra": _PRECISION_LIVE_OPENROUTER + _BALANCED_LIVE_OPENROUTER,
+    }.get(chosen_tier, _BALANCED_LIVE_OPENROUTER + _FAST_LIVE_OPENROUTER)
+    for slug in pools:
+        if slug in avail_set:
+            return slug
+    for slug in OPENROUTER_COMPUTER_USE_MODELS:
+        if slug in avail_set and slug not in PRESETS["openrouter"]:
+            return slug
+    return None
 
 
 def prioritize_openrouter_models(available: list[str] | tuple[str, ...] | None) -> list[str]:
