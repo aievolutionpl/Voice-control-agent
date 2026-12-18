@@ -22,36 +22,37 @@ def _user32():
 
 
 def ensure_dpi_awareness() -> None:
-    """Set per-monitor awareness on the calling thread, including capture workers.
-
-    MSS sets process DPI awareness, but that can fail if a GUI already set it.
-    Windows 10 1607 supports per-monitor v1, 1703 and later support v2.
-    """
+    """Set per-monitor awareness on the calling thread, including capture workers."""
     set_context = _user32().SetThreadDpiAwarenessContext
     if not (set_context(_PER_MONITOR_AWARE_V2) or set_context(_PER_MONITOR_AWARE)):
         raise RuntimeError("Cannot use per-monitor DPI coordinates on this desktop")
 
 
 def list_displays() -> list[DisplayGeometry]:
-    from mss import MSS
-
     ensure_dpi_awareness()
-    with MSS() as screen:
-        # Index 0 is the bounding box of the entire desktop, never a capture target.
-        monitors = screen.monitors[1:]
-    monitors.sort(key=lambda m: (not m["is_primary"], m["left"], m["top"]))
-    return [
-        DisplayGeometry(
-            display_id=i,
-            x=m["left"],
-            y=m["top"],
-            width_pt=m["width"],
-            height_pt=m["height"],
-            scale=1.0,
-            is_main=m["is_primary"],
-        )
-        for i, m in enumerate(monitors, 1)
-    ]
+    try:
+        from mss import MSS
+
+        with MSS() as screen:
+            # Index 0 is the bounding box of the entire desktop, never a capture target.
+            monitors = screen.monitors[1:]
+        monitors.sort(key=lambda m: (not m["is_primary"], m["left"], m["top"]))
+        return [
+            DisplayGeometry(
+                display_id=i,
+                x=m["left"],
+                y=m["top"],
+                width_pt=m["width"],
+                height_pt=m["height"],
+                scale=1.0,
+                is_main=m["is_primary"],
+            )
+            for i, m in enumerate(monitors, 1)
+        ]
+    except ImportError:
+        from .displays_win import list_displays as win_displays
+
+        return win_displays()
 
 
 def cursor_position() -> tuple[float, float]:

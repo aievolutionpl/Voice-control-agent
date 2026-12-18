@@ -13,6 +13,7 @@ class FrameRing:
         self._frames: deque[Frame] = deque(maxlen=size)
         self._lock = threading.Lock()
         self._seq = 0
+        self.changes = 0
         self.last_changed_t: float | None = None
         self._waiters: dict[asyncio.Event, tuple[asyncio.AbstractEventLoop, float | None]] = {}
         self.capture_requested = threading.Event()
@@ -23,6 +24,7 @@ class FrameRing:
             frame.seq = self._seq
             self._frames.append(frame)
             if frame.changed:
+                self.changes += 1
                 self.last_changed_t = frame.t
             waiters = tuple(self._waiters.items())
         # A capture worker can publish from a different thread. Schedule the

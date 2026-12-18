@@ -449,9 +449,15 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
         win = WindowsSession(killswitch)
         if target is not None:
             win.target = target
+    win_bg = bool(windows and target is not None and getattr(cfg, "windows_background", False))
+    if windows and live:
+        from ._win32 import is_foreground_elevated
+
+        if is_foreground_elevated():
+            out("note: foreground window is elevated (Administrator); Esc twice will not fire while it has focus.")
     exec_backend = DryRunBackend()
     if live:
-        exec_backend = WindowsBackend(target=target) if target is not None else (
+        exec_backend = WindowsBackend(target=target, background=win_bg) if target is not None else (
             WindowsBackend() if windows else QuartzBackend())
     executor = Executor(exec_backend, clock, killswitch, live=live,
                         action_speed=getattr(cfg, "action_speed", "balanced"))
@@ -474,6 +480,7 @@ async def _session(args, cfg: Config, cleanup: ExitStack, output, stop) -> int:
                            windows=windows, windows_hints=windows and cfg.windows_hints, app_profile=profile,
                            dry_run=not live, show_events=not args.quiet,
                            guide_only=getattr(cfg, "guide_only", False),
+                           windows_background=win_bg,
                            action_speed=getattr(cfg, "action_speed", "balanced"),
                            browser_cdp=getattr(cfg, "browser_cdp", True) and split_spec(cfg.provider)[0] != "fake",
                            cdp_port=getattr(cfg, "cdp_port", 9222),

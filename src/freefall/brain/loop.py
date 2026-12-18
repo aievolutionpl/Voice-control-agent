@@ -33,15 +33,20 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
-from ..providers.base import Message, Provider
+from ..providers.base import Message, Provider, ProviderError
+from ..redact import error_text
 from ..safety.gate import SafetyGate, Verdict
 from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from .prompt import build_context, system_prompt
+from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
+REFUSED_TURNS_LIMIT = 3
+REFUSED_STUCK = "every line was refused"
+REPEAT_STUCK_LIMIT = 3
 
 
 @dataclass
@@ -68,6 +73,7 @@ class BrainConfig:
     windows_hints: bool = False
     app_profile: str = ""  # Family of the bound Windows process, never a window title.
     guide_only: bool = False  # Skydive tutor mode: draw guidance only, block OS mutations.
+    windows_background: bool = False  # Windows Preview background messaging/UIA mode without moving pointer.
     action_speed: str = "balanced"  # deliberate | balanced | fast
     browser_cdp: bool = False
     cdp_port: int = 9222
@@ -76,7 +82,7 @@ class BrainConfig:
 
 @dataclass
 class RunResult:
-    status: str  # done | unverified | max_turns | timeout | stopped | error
+    status: str  # done | unverified | max_turns | timeout | stopped | stuck | error
     summary: str = ""
     turns: int = 0
     commands: int = 0
@@ -176,6 +182,10 @@ class Brain:
         self._last_mutated_seq: int | None = None
         self._last_mutated_cmds: list[str] = []
         self._turn_mutated_cmds: list[str] = []
+        self._repeat_streak = 0
+        self._refused_streak = 0
+        self._refused_turn = False
+        self._stuck_reason: str | None = None
         self._steer_q: queue.SimpleQueue[str] = queue.SimpleQueue()
         self.total_input_tokens = 0
         self.total_output_tokens = 0
@@ -441,6 +451,7 @@ class Brain:
             timing.extra["risk_ms"] = round(verdict.decision_ms or 0, 1)
             timing.extra["risk_backend"] = verdict.backend
         if verdict.action == "deny":
+            self._refused_turn = True
             timing.dispatched_t = self.clock.now()
             self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
             self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
@@ -459,7 +470,7 @@ class Brain:
         self._emit_agent_cursor(cmd, frame)
         res = await self.executor.execute(cmd, frame)
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
-        if cmd.verb in MUTATING:
+        if cmd.verb in MUTATING and res.error is None:
             self._last_dispatch_t = timing.dispatched_t
         status = "ok" if res.error is None else f"error: {res.error}"
         if self.cfg.dry_run and res.events:
@@ -469,6 +480,7 @@ class Brain:
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
         if res.error:
+            self._refused_turn = True
             timing.extra["error"] = res.error
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
         self._finish_timing(timing)
@@ -717,6 +729,7 @@ class Brain:
             web=bool(self.browser is not None or self.cfg.browser_cdp or self.cfg.app_profile == "Browser"),
             guide_only=self.cfg.guide_only,
             os_launch=not self.cfg.guide_only,
+            background=self.cfg.windows_background,
         )
         # Keep per-frame control bounds out of notes and telemetry.
         messages = [Message("system", prompt), Message("user", f"{hint}\n{context}" if hint else context)]
@@ -727,10 +740,13 @@ class Brain:
         self._log("turn", turn=turn, frame_seq=frame.seq, frame_t=frame.t, request_t=request_t, context=context)
 
         parser = LineParser(width=frame.width, height=frame.height, space=self.space)
+        guard = StreamGuard()
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0
         watchers: list[asyncio.Task] = []
         self._turn_mutated_cmds = []
+        self._refused_turn = False
+        changes0 = getattr(self.ring, "changes", None)
 
         async def dispatcher() -> None:
             while True:
@@ -760,7 +776,6 @@ class Brain:
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
-        timing_obj = None
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
             nonlocal n_cmds
@@ -790,12 +805,20 @@ class Brain:
                 queue.put_nowait((p, t, assessment))
 
         try:
-            async for chunk in stream:
+            async for raw_chunk in stream:
                 now = self.clock.now()
-                text_parts.append(chunk)
                 if self.killswitch.stopped or self.interrupted.is_set():
                     stopped = True
                     break
+                chunk = guard.feed(raw_chunk)
+                if guard.diverged:
+                    self.print(f"stream diverged: {guard.diverged}")
+                    self.feedback.append(f"Stream interrupted ({guard.diverged}); re-plan from current screen.")
+                    stopped = True
+                    break
+                if not chunk:
+                    continue
+                text_parts.append(chunk)
                 if line_start is None and chunk.strip():
                     line_start = now
                 if "\n" in chunk:
@@ -805,13 +828,25 @@ class Brain:
                 else:
                     parser.feed(chunk)
             else:
-                handle(parser.flush(), self.clock.now(), line_start)
+                pt_done = getattr(self.provider, "timing", None)
+                if guard.missing:
+                    self.print(f"reply incomplete: {guard.missing} chunk(s) arrived after a gap that never filled")
+                    self._log("stream_gap", turn=turn, waiting=guard.missing)
+                    self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
+                elif not guard.text.strip() and not (self.killswitch.stopped or self.interrupted.is_set()):
+                    raise ProviderError("the planner returned no text")
+                elif getattr(pt_done, "truncated", False):
+                    parser.buffer = ""
+                    self.feedback.append("Your reply hit the output token limit; continue from the current screen.")
+                else:
+                    handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
             await disp_task
         except (asyncio.CancelledError, Exception) as exc:
             if isinstance(exc, Exception):
-                self.print(f"provider error: {type(exc).__name__}: {str(exc)[:300]}")
-                self._log("provider_error", error=str(exc)[:500])
+                msg = error_text(exc)
+                self.print(f"provider error: {msg}")
+                self._log("provider_error", error=msg[:500])
             children = [disp_task, *assessments, *watchers]
             for child in children:
                 child.cancel()
@@ -854,21 +889,37 @@ class Brain:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
-        if self._turn_mutated:
-            if (
-                not self.cfg.dry_run
-                and self._last_mutated_seq == frame.seq
-                and self._turn_mutated_cmds
-                and self._turn_mutated_cmds == self._last_mutated_cmds
-            ):
+        moved = changes0 is not None and getattr(self.ring, "changes", changes0) > changes0
+        if not self._turn_mutated_cmds:
+            if self._refused_turn and not self.cfg.guide_only and not self._done_summary:
+                self._refused_streak += 1
+                if self._refused_streak >= REFUSED_TURNS_LIMIT:
+                    self._stuck_reason = f"{REFUSED_STUCK} in {self._refused_streak} turns in a row, so nothing ran"
+            self._last_mutated_seq = None
+            self._last_mutated_cmds = []
+            self._repeat_streak = 0
+        else:
+            self._refused_streak = 0
+            if not self.cfg.dry_run and not moved and self._turn_mutated_cmds == self._last_mutated_cmds:
+                self._repeat_streak += 1
                 self.feedback.append(
                     "Repeated the exact same actions with no visible change; try a different target, inspect, or say what is blocking."
                 )
+                if self._repeat_streak >= REPEAT_STUCK_LIMIT:
+                    self._stuck_reason = "repeated the same actions with no visible change"
+            elif (
+                not self.cfg.dry_run
+                and self._last_mutated_seq == frame.seq
+                and self._turn_mutated_cmds == self._last_mutated_cmds
+            ):
+                self._repeat_streak += 1
+                self.feedback.append(
+                    "Repeated the exact same actions with no visible change; try a different target, inspect, or say what is blocking."
+                )
+            else:
+                self._repeat_streak = 1
             self._last_mutated_seq = frame.seq
             self._last_mutated_cmds = list(self._turn_mutated_cmds)
-        else:
-            self._last_mutated_seq = None
-            self._last_mutated_cmds = []
         # App-response watchers keep running into the next turn: they only
         # fill in clocks, and the loop waits for the screen to react itself.
         return n_cmds, stopped
@@ -1021,11 +1072,14 @@ class Brain:
             try:
                 n, stopped = await turn_task
             except Exception as exc:
-                result.status, result.error = "error", f"{type(exc).__name__}: {str(exc)[:300]}"
+                result.status, result.error = "error", error_text(exc, 300)
                 break
             result.commands += n
             if stopped and self.killswitch.stopped:
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
+                break
+            if self._stuck_reason:
+                result.status, result.error = "stuck", self._stuck_reason
                 break
             if self._done_summary is not None:
                 summary = self._done_summary

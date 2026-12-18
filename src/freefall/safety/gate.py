@@ -1,15 +1,14 @@
 """Safety gate: allow / confirm / deny every command before it runs.
 
 Order of checks:
-1. Hard deny rules (dangerous shell text, typing into a terminal like `sudo`).
-2. Always-confirm rules (key combos that delete or quit).
+1. Hard deny rules (dangerous shell text, obfuscated Windows/POSIX shells,
+   interpreter-executed fetches, starting another agent unconfirmed, unsupported
+   control chars, non-allowlisted `launch`).
+2. Always-confirm rules (key combos that delete, quit, close, send, or tamper
+   with Defender/firewall; multiline typing; Return in chat/search fields).
 3. Decider `risk` score for mutating commands, with a timeout; the offline
    heuristic answers if the decider is slow or fails.
 A low risk score never overrides rules 1-2.
-
-In dry-run nothing is injected, so `confirm` verdicts are reported as
-"would ask" and the run continues. In live mode the user is asked in the
-terminal and a missing answer counts as "no".
 """
 from __future__ import annotations
 
@@ -24,20 +23,56 @@ from ..decide import base as q
 from ..decide.base import Answer, Decider
 from ..decide.local import LocalDecider
 from ..types import Frame
+from .terminal import ask_line
 
 DENY_TEXT = re.compile(
     r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
-    r"curl[^|]*\|\s*(ba|z)?sh|wget[^|]*\|\s*(ba|z)?sh|\bdiskutil\s+erase|csrutil\s+disable)",
+    r"(?:curl|wget)[^|\r\n]*\|\s*(?:env\s+)?(?:ba|da|z|k|fi|a)?sh\b|"
+    r"(?:curl|wget)[^|\r\n]*\|\s*(?:python[0-9.]*|node|ruby|perl)\b|"
+    r"\bdiskutil\s+erase|csrutil\s+disable)",
     re.I,
 )
+
+# Windows destructive commands + obfuscated forms (#607, #460)
 WINDOWS_DENY_TEXT = re.compile(
-    r"\b(remove-item|clear-disk|format-volume|diskpart|invoke-expression|iex|stop-computer)\b|"
-    r"\b(?:del|erase|rmdir|rd)\s+/[fsq]|\bformat\s+[a-z]:|\bshutdown(?:\.exe)?\s+[/\-]",
+    r"\b(?:remove-item|clear-disk|format-volume|diskpart|invoke-expression|iex|stop-computer|restart-computer)\b"
+    r"|\b(?:del|erase|rmdir|rd)\s+/[fsq]"
+    r"|\bformat\s+[a-z]:"
+    r"|\bshutdown(?:\.exe)?\s+[/\-]"
+    r"|\bvssadmin(?:\.exe)?\s+delete\s+shadows\b"
+    r"|\bcipher(?:\.exe)?\s+/w"
+    r"|\bbcdedit(?:\.exe)?\s+/(?:set|deletevalue|delete)\b"
+    r"|\breg(?:\.exe)?\s+delete\b"
+    r"|\btakeown(?:\.exe)?\s+/f\b"
+    r"|\bcertutil(?:\.exe)?\s+-urlcache\b"
+    r"|\b(?:powershell|pwsh)(?:\.exe)?\b[^\r\n]*(?:\s-(?:e|en|enc|encodedcommand)\b|\biex\b|\binvoke-expression\b)"
+    r"|\bstart-process\b[^\r\n]*\b(?:powershell|pwsh|cmd|mshta|wscript|cscript|rundll32|regsvr32)\b"
+    r"|(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl(?:\.exe)?|wget(?:\.exe)?)[^\r\n]*\|[^\r\n]*\b(?:iex|invoke-expression|powershell|pwsh|cmd|python|node|sh|bash)\b",
     re.I,
 )
+
+WINDOWS_ASKS_TEXT = re.compile(
+    r"\b(?:set-mppreference|add-mppreference|remove-mppreference)\b"
+    r"|\bsc(?:\.exe)?\s+(?:stop|config|delete)\s+windefend\b"
+    r"|\bnetsh(?:\.exe)?\s+advfirewall\s+set\b[^\r\n]*\bstate\s+off\b",
+    re.I,
+)
+
+_STARTS_FREEFALL = re.compile(
+    r"(?:^|[;&|]\s*|\s)(?:freefall|voice-control-agent)(?:\.exe|\.cmd)?\s+(?:run|serve|connect)\b([^\r\n]*)",
+    re.I,
+)
+_ANSI_C_ESCAPE = re.compile(r"\$'[^']*\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|[0-7]{1,3})[^']*'")
+_CARET = re.compile(r"\^(.)")
+_CMD_QUOTE_CARET = re.compile(r'"([^"\r\n]*)"')
+_PS_BACKTICK = re.compile(r"`([A-Za-z0-9_.\-/\\:])")
+_LINE_CONT = re.compile(r"(?:\\|\^|`)\r?\n\s*")
+
 WINDOWS_CONFIRM = [
-    {"option", "f4"}, {"control", "w"}, {"control", "x"}, {"forwarddelete"},
-    {"cmd", "r"}, {"cmd", "l"}, {"cmd", "x"}, {"control", "return"},
+    {"option", "f4"}, {"control", "f4"}, {"control", "w"}, {"control", "q"},
+    {"control", "x"}, {"forwarddelete"}, {"shift", "forwarddelete"},
+    {"cmd", "r"}, {"cmd", "l"}, {"cmd", "x"},
+    {"control", "return"}, {"option", "s"},
 ]
 CONFIRM_COMBOS = [
     {"cmd", "delete"},
@@ -47,14 +82,89 @@ CONFIRM_COMBOS = [
     {"cmd", "option", "escape"},
     {"cmd", "control", "q"},
 ]
+CLOSE_COMBOS = [
+    {"cmd", "q"},
+    {"cmd", "option", "escape"},
+    {"option", "f4"},
+    {"control", "f4"},
+    {"control", "w"},
+    {"control", "q"},
+]
 SAFE_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end", "space"}
-# Navigation / clipboard / view combos that cannot send, delete or buy anything.
 SAFE_COMBOS = [
     {"cmd", "l"}, {"cmd", "t"}, {"cmd", "f"}, {"cmd", "c"}, {"cmd", "a"}, {"cmd", "z"},
     {"cmd", "space"}, {"cmd", "tab"}, {"cmd", "shift", "t"}, {"cmd", "r"}, {"cmd", "["}, {"cmd", "]"},
     {"cmd", "="}, {"cmd", "-"}, {"shift", "tab"}, {"cmd", "shift", "tab"}, {"control", "tab"},
 ]
 CHECK_VERBS = {"click", "double", "drag", "type", "press"}
+_SEND_FIELD_HINT = re.compile(
+    r"\b(?:chat|message|reply|comment|search|query|address|url|prompt|composer|send\s+to)\b",
+    re.I,
+)
+TYPED_LINE_CAP = 2048
+
+
+def join_continuations(text: str) -> str:
+    """Collapse trailing shell line continuations (backslash, caret, backtick)."""
+    return _LINE_CONT.sub(" ", text)
+
+
+def normalize_for_deny(text: str) -> str:
+    """Unquote simple tokens and strip POSIX backslash escapes before letters/digits/.-/."""
+    s = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", text)
+    return re.sub(r"\\(?=[A-Za-z0-9./-])", "", s)
+
+
+def _windows_caret_reading(text: str) -> str:
+    """Simulate cmd.exe caret-escape decoding for Windows obfuscation detection."""
+    s = _CMD_QUOTE_CARET.sub(lambda m: m.group(1), text)
+    return _CARET.sub(r"\1", s)
+
+
+def normalize_windows_for_deny(text: str) -> str:
+    """Strip PowerShell backticks and inline empty/single-word quotes used to split command names."""
+    s = _PS_BACKTICK.sub(r"\1", text)
+    s = re.sub(r"""(['"])([A-Za-z0-9_.\-/:]*)\1""", r"\2", s)
+    return s
+
+
+def windows_deny(text: str) -> bool:
+    """Check raw + caret-decoded + backtick/quote-collapsed Windows shell text."""
+    variants = {
+        text,
+        join_continuations(text),
+        _windows_caret_reading(text),
+        normalize_windows_for_deny(text),
+        normalize_windows_for_deny(_windows_caret_reading(join_continuations(text))),
+    }
+    return any(WINDOWS_DENY_TEXT.search(v) for v in variants)
+
+
+def windows_asks(text: str) -> bool:
+    variants = {
+        text,
+        _windows_caret_reading(text),
+        normalize_windows_for_deny(text),
+    }
+    return any(WINDOWS_ASKS_TEXT.search(v) for v in variants)
+
+
+def starts_freefall_agent(text: str) -> str | None:
+    m = _STARTS_FREEFALL.search(text)
+    if not m:
+        return None
+    flags = m.group(1).lower()
+    if "--yes-live" in flags or "--no-confirm" in flags:
+        return "deny"
+    return "confirm"
+
+
+def ansi_c_spells_command(text: str) -> bool:
+    return bool(_ANSI_C_ESCAPE.search(text))
+
+
+def return_may_send(context: str) -> bool:
+    return bool(_SEND_FIELD_HINT.search(context or ""))
 
 
 @dataclass
@@ -88,6 +198,7 @@ class SafetyGate:
         live: bool = False,
         windows: bool = False,
         confirm_every: bool = False,
+        confirmations: bool = True,
     ):
         self.decider = decider
         self.fallback = LocalDecider()
@@ -99,20 +210,40 @@ class SafetyGate:
         self.live = live
         self.windows = windows
         self.confirm_every = confirm_every
+        self.confirmations = confirmations
         self.held: set[str] = set()
+        self.typed_line: str = ""
 
-    def rule_check(self, cmd: Command) -> Verdict | None:
-        if cmd.verb == "type" and (
-            DENY_TEXT.search(cmd.args["text"]) or (self.windows and WINDOWS_DENY_TEXT.search(cmd.args["text"]))
+    def text_rules(self, text: str) -> Verdict | None:
+        joined = join_continuations(text)
+        if (
+            DENY_TEXT.search(normalize_for_deny(text))
+            or (joined != text and DENY_TEXT.search(normalize_for_deny(joined)))
+            or (self.windows and windows_deny(text))
         ):
             return Verdict("deny", "dangerous shell text")
+        agent = starts_freefall_agent(text)
+        if agent == "deny":
+            return Verdict("deny", "starts another agent with confirmations disabled")
+        if self.windows and windows_asks(text):
+            return Verdict("confirm", "modifies Windows Defender or firewall settings")
+        if agent == "confirm":
+            return Verdict("confirm", "starts another agent process")
+        if ansi_c_spells_command(text):
+            return Verdict("confirm", "ANSI-C escaped command text")
+        return None
+
+    def rule_check(self, cmd: Command) -> Verdict | None:
+        if cmd.verb == "type":
+            v = self.text_rules(cmd.args["text"])
+            if v is not None:
+                return v
         if cmd.verb == "web":
             op = cmd.args.get("op", "")
-            if op == "fill" and (
-                DENY_TEXT.search(cmd.args.get("text", ""))
-                or (self.windows and WINDOWS_DENY_TEXT.search(cmd.args.get("text", "")))
-            ):
-                return Verdict("deny", "dangerous shell text")
+            if op == "fill":
+                v = self.text_rules(cmd.args.get("text", ""))
+                if v is not None:
+                    return v
             if op == "close_tab":
                 return Verdict("confirm", "closing browser tab")
             return None
@@ -139,8 +270,15 @@ class SafetyGate:
         if cmd.verb == "drag" or (cmd.verb == "hold" and cmd.args["key"] != "mouse"):
             return Verdict("confirm", "persistent input or drag")
         if cmd.verb == "press":
-            keys = {k.removeprefix("right") if k.startswith("right") and k != "right" else k
-                    for k in cmd.args["keys"]}
+            keys = {
+                k.removeprefix("right") if k.startswith("right") and k != "right" else k
+                for k in cmd.args["keys"]
+            }
+            if self.held:
+                keys = keys | {
+                    k.removeprefix("right") if k.startswith("right") and k != "right" else k
+                    for k in self.held if k != "mouse"
+                }
             if {"cmd", "v"} <= keys or {"control", "v"} <= keys:
                 return Verdict("confirm", "clipboard contents are unknown")
             if any(c <= keys for c in CONFIRM_COMBOS) or (self.windows and any(c <= keys for c in WINDOWS_CONFIRM)):
@@ -149,7 +287,7 @@ class SafetyGate:
 
     def needs_risk_check(self, cmd: Command) -> bool:
         if self.mode != "off" and cmd.verb == "hold" and cmd.args.get("key") == "mouse":
-            return True  # a button press, same risk as a click
+            return True
         if cmd.verb == "web":
             return self.mode != "off" and cmd.args.get("op") in WEB_MUTATING
         if self.mode == "off" or cmd.verb not in CHECK_VERBS:
@@ -157,8 +295,6 @@ class SafetyGate:
         if cmd.verb == "press":
             keys = set(cmd.args["keys"])
             if self.windows:
-                # The parser normalizes Win to cmd. Mac shortcuts such as cmd+r
-                # have very different meanings on this desktop.
                 return not keys <= SAFE_KEYS
             return not (keys <= SAFE_KEYS or keys in SAFE_COMBOS)
         return True
@@ -188,11 +324,16 @@ class SafetyGate:
         return normalized_score(answers[0], self.levels), ms, backend
 
     async def assess(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
-        """Rules + risk score, no user interaction. Safe to run concurrently for
-        several streamed commands so risk latency overlaps model writing."""
         v = self.rule_check(cmd)
         if v is not None and v.action == "deny":
             return v
+        if (
+            v is None
+            and cmd.verb == "press"
+            and cmd.args.get("keys") == ["return"]
+            and return_may_send(context)
+        ):
+            v = Verdict("confirm", "Return in a chat, search or form field may submit or send")
         web_mut = cmd.verb == "web" and cmd.args.get("op") in WEB_MUTATING
         if self.confirm_every and v is None and (cmd.verb in CHECK_VERBS | {"move", "scroll", "hold", "launch"} or web_mut):
             return Verdict("confirm", "manual approval for each action")
@@ -207,12 +348,58 @@ class SafetyGate:
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
         return await self.finalize(cmd, await self.assess(cmd, frame, context))
 
+    def _closes(self, cmd: Command) -> bool:
+        if cmd.verb == "web" and cmd.args.get("op") == "close_tab":
+            return True
+        if cmd.verb == "press":
+            keys = {
+                k.removeprefix("right") if k.startswith("right") and k != "right" else k
+                for k in cmd.args["keys"]
+            } | {
+                k.removeprefix("right") if k.startswith("right") and k != "right" else k
+                for k in self.held if k != "mouse"
+            }
+            return any(c <= keys for c in CLOSE_COMBOS)
+        return False
+
+    def _line_check(self, cmd: Command) -> Verdict | None:
+        enters = (cmd.verb == "press" and "return" in cmd.args.get("keys", [])) or (
+            cmd.verb == "type" and any(c in cmd.args["text"] for c in "\r\n")
+        )
+        if not enters or not self.typed_line:
+            return None
+        full = self.typed_line + (cmd.args["text"] if cmd.verb == "type" else "")
+        return self.text_rules(full)
+
+    def _track_line(self, cmd: Command) -> None:
+        if cmd.verb == "type":
+            txt = cmd.args["text"]
+            if "\n" in txt or "\r" in txt:
+                self.typed_line = re.split(r"[\r\n]", txt)[-1][-TYPED_LINE_CAP:]
+            else:
+                self.typed_line = (self.typed_line + txt)[-TYPED_LINE_CAP:]
+        elif cmd.verb == "press":
+            keys = cmd.args.get("keys", [])
+            if "return" in keys:
+                if not self.typed_line.endswith("\\"):
+                    self.typed_line = ""
+            elif keys == ["delete"]:
+                self.typed_line = self.typed_line[:-1]
+
     def ordered_verdict(self, cmd: Command, v: Verdict) -> Verdict:
-        # Assessments run concurrently. Only here do we know what ran before this line.
         if v.action == "allow" and (cmd.verb == "hold" or (
             self.held and cmd.verb in CHECK_VERBS | {"move", "scroll"}
         )):
             return Verdict("confirm", "held input: " + ", ".join(sorted(self.held)) if self.held else "hold mouse")
+        if v.action == "allow":
+            again = self.rule_check(cmd)
+            if again is not None and again.action != "allow":
+                return Verdict(again.action, again.reason, v.risk, v.decision_ms, v.backend)
+        line_v = self._line_check(cmd)
+        if line_v is not None and v.action != "deny" and (line_v.action == "deny" or v.action == "allow"):
+            return Verdict(line_v.action, line_v.reason + " (across typed line)", v.risk, v.decision_ms, v.backend)
+        if v.action == "confirm" and not self.confirmations and not self._closes(cmd):
+            return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
         return v
 
     async def finalize(self, cmd: Command, v: Verdict) -> Verdict:
@@ -237,13 +424,14 @@ class SafetyGate:
                     self.held.clear()
                 else:
                     self.held.discard(cmd.args["key"])
+            self._track_line(cmd)
         return v
 
 
 async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:
     prompt = f"\n[confirm] {cmd.raw}  ({verdict.reason}). Run it? [y/N] "
     try:
-        answer = await asyncio.wait_for(asyncio.to_thread(input, prompt), timeout=60)
+        answer = await asyncio.wait_for(asyncio.to_thread(ask_line, prompt), timeout=60)
     except Exception:
         return False
     return answer.strip().lower() in {"y", "yes"}

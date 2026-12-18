@@ -217,6 +217,7 @@ class Desktop:
         self.background_badge = tk.BooleanVar(value=p.background_badge)
         self.cursor_spotlight = tk.BooleanVar(value=p.cursor_spotlight)
         self.voice_auto_run = tk.BooleanVar(value=p.voice_auto_run)
+        self.win_bg = tk.BooleanVar(value=p.windows_background)
         self._prev_pointer: tuple[int, int] | None = None
         self._prev_pressed = False
         self.usage_text = tk.StringVar(value="")
@@ -588,6 +589,12 @@ class Desktop:
             command=self.apply_pointer_spotlight,
         )
         self.spotlight_chk.pack(anchor="w")
+        self.win_bg_chk = ttk.Checkbutton(
+            page,
+            text="Windows Preview Background mode (act on selected window without moving mouse)",
+            variable=self.win_bg,
+        )
+        self.win_bg_chk.pack(anchor="w")
         for title, var in (("Ask before every pointer or keyboard action", self.confirm),
                            ("Use native Windows control positions when available", self.hints),
                            ("Keep this panel on top", self.pin),
@@ -747,6 +754,7 @@ class Desktop:
         self.bg_badge_chk.configure(text=tr(lang, "chk.bg_badge"))
         self.spotlight_chk.configure(text=tr(lang, "chk.spotlight"))
         self.voice_auto_chk.configure(text=tr(lang, "chk.voice_auto"))
+        self.win_bg_chk.configure(text=tr(lang, "chk.win_bg"))
         self.save_keys_chk.configure(text=tr(lang, "chk.keys"))
         self.mic.configure(text=tr(lang, "btn.dictate_local" if self.local_stt.get() else "btn.dictate"))
         self.hud.apply_language(lang)
@@ -947,6 +955,7 @@ class Desktop:
                         background_badge=self.background_badge.get(),
                         cursor_spotlight=self.cursor_spotlight.get(),
                         voice_auto_run=self.voice_auto_run.get(),
+                        windows_background=self.win_bg.get(),
                         **self.limits())
         try:
             save_preferences(p)
@@ -1417,6 +1426,7 @@ class Desktop:
         cfg.window_mask = self.mask_windows.get()
         cfg.action_speed = self.action_speed.get().strip().lower() or "balanced"
         cfg.guide_only = self.guide_only.get()
+        cfg.windows_background = self.win_bg.get()
         cfg.cdp_port = self._cdp_port()
         cfg.show_cursors = self.show_cursors.get()
         app_profile = family_for(target.exe) if target else ""

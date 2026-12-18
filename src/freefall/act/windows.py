@@ -58,6 +58,39 @@ _EXTENDED_KEYS = {
 }
 
 
+# Pause between typed characters in Drive mode, each in its own SendInput call.
+# Sending one burst of KEYEVENTF_UNICODE events drops/repeats characters on
+# Windows 11 Notepad and Electron apps (upstream #939 / #1260).
+TYPE_GAP_S = 0.015
+_MAX_TYPE_CHARS = 1_000
+_LINES_PER_NOTCH = 3
+
+# Window messages used in Windows Preview Background mode
+_WM_KEYDOWN = 0x0100
+_WM_KEYUP = 0x0101
+_WM_CHAR = 0x0102
+_WM_LBUTTONDOWN = 0x0201
+_WM_LBUTTONUP = 0x0202
+_WM_RBUTTONDOWN = 0x0204
+_WM_RBUTTONUP = 0x0205
+_WM_MBUTTONDOWN = 0x0207
+_WM_MBUTTONUP = 0x0208
+_WM_MOUSEWHEEL = 0x020A
+_WM_MOUSEHWHEEL = 0x020E
+_MK_LBUTTON = 0x0001
+_MK_RBUTTON = 0x0002
+_MK_MBUTTON = 0x0010
+
+
+class _GuiThreadInfo(C.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD),
+        ("active", wintypes.HWND), ("focus", wintypes.HWND),
+        ("capture", wintypes.HWND), ("menu", wintypes.HWND),
+        ("moveSize", wintypes.HWND), ("caret", wintypes.HWND), ("rect", wintypes.RECT),
+    ]
+
+
 def _user32():
     from ..capture.windows import ensure_dpi_awareness
 
@@ -83,7 +116,32 @@ def _user32():
     user.GetKeyboardLayout.restype = C.c_void_p
     user.VkKeyScanExW.argtypes = [C.c_wchar, C.c_void_p]
     user.VkKeyScanExW.restype = C.c_short
+    if hasattr(user, "PostMessageW"):
+        user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user.PostMessageW.restype = wintypes.BOOL
+    if hasattr(user, "ScreenToClient"):
+        user.ScreenToClient.argtypes = [wintypes.HWND, C.POINTER(wintypes.POINT)]
+        user.ScreenToClient.restype = wintypes.BOOL
+    if hasattr(user, "GetGUIThreadInfo"):
+        user.GetGUIThreadInfo.argtypes = [wintypes.DWORD, C.POINTER(_GuiThreadInfo)]
+        user.GetGUIThreadInfo.restype = wintypes.BOOL
+    if hasattr(user, "MapVirtualKeyW"):
+        user.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
+        user.MapVirtualKeyW.restype = wintypes.UINT
     return user
+
+
+def _point_lparam(x: int, y: int) -> int:
+    return ((y & 0xFFFF) << 16) | (x & 0xFFFF)
+
+
+def _key_lparam(msg: int, scan: int, extended: bool) -> int:
+    lparam = 1 | ((scan & 0xFF) << 16)
+    if extended:
+        lparam |= 1 << 24
+    if msg == _WM_KEYUP:
+        lparam |= (1 << 30) | (1 << 31)
+    return lparam
 
 
 def _absolute(point: float, origin: int, size: int) -> int:
@@ -105,11 +163,21 @@ def _keyboard(vk: int, scan: int, flags: int) -> _Input:
 
 class WindowsBackend:
     name = "windows"
+    max_type_chars = _MAX_TYPE_CHARS
 
-    def __init__(self, target: WindowTarget | None = None) -> None:
+    def __init__(
+        self,
+        target: WindowTarget | None = None,
+        *,
+        background: bool = False,
+        type_gap_s: float = TYPE_GAP_S,
+    ) -> None:
         self.user = _user32()
         self.target = target
+        self.background = bool(background)
+        self.type_gap_s = max(0.0, float(type_gap_s))
         self.down_codes: dict[str, int] = {}
+        self._bg_pointer: tuple[float, float] | None = None
 
     def _check_target(self) -> None:
         if self.target is not None and not matches(self.target):
@@ -134,6 +202,8 @@ class WindowsBackend:
             raise OSError("This system shortcut is unavailable while locked to a window.")
 
     def text_target(self) -> int:
+        if self.background and self.target is not None:
+            return self._background_key_hwnd()
         self._check_target()
         window = self.user.GetForegroundWindow()
         if not window:
@@ -182,7 +252,121 @@ class WindowsBackend:
             raise ValueError("key unavailable without modifiers in active layout")
         return code
 
+    # ── Windows Preview Background messaging (physical pointer untouched) ──
+
+    def _background_root(self) -> int:
+        if self.target is None:
+            raise OSError("Background mode requires a selected target window.")
+        return int(self.target.hwnd)
+
+    def _background_mouse_target(self, x: float, y: float) -> tuple[int, int, int]:
+        root = self._background_root()
+        pt = wintypes.POINT(math.floor(x), math.floor(y))
+        hit = self.user.WindowFromPoint(pt)
+        if not hit or self.user.GetAncestor(hit, 2) != root:
+            raise OSError("The pointer destination is outside the selected window or covered.")
+        client = wintypes.POINT(pt.x, pt.y)
+        if hasattr(self.user, "ScreenToClient"):
+            self.user.ScreenToClient(hit, C.byref(client))
+        return int(hit), int(client.x), int(client.y)
+
+    def _background_key_hwnd(self) -> int:
+        root = self._background_root()
+        if hasattr(self.user, "GetGUIThreadInfo"):
+            tid = self.user.GetWindowThreadProcessId(root, None)
+            if tid:
+                info = _GuiThreadInfo(cbSize=C.sizeof(_GuiThreadInfo))
+                if self.user.GetGUIThreadInfo(tid, C.byref(info)):
+                    for candidate in (info.focus, info.caret, info.active):
+                        if candidate and self.user.GetAncestor(candidate, 2) == root:
+                            return int(candidate)
+        return root
+
+    def _post_bg(self, hwnd: int, msg: int, wparam: int, lparam: int) -> None:
+        if not hasattr(self.user, "PostMessageW"):
+            raise OSError("Windows PostMessageW unavailable")
+        if not self.user.PostMessageW(hwnd, msg, wparam, lparam):
+            raise OSError("Windows PostMessageW failed for target window")
+
+    def _post_background(self, e: OSEvent) -> None:
+        if e.kind in {"mouse_move", "mouse_drag"}:
+            if e.x is None or e.y is None:
+                return
+            self._background_mouse_target(e.x, e.y)
+            self._bg_pointer = (float(e.x), float(e.y))
+            return
+        if e.kind in {"mouse_down", "mouse_up"}:
+            pos = (e.x, e.y) if e.x is not None and e.y is not None else self._bg_pointer
+            if pos is None:
+                raise OSError("Background mouse event requires screen coordinates")
+            hwnd, cx, cy = self._background_mouse_target(pos[0], pos[1])
+            lparam = _point_lparam(cx, cy)
+            msg_map = {
+                ("left", "mouse_down"): (_WM_LBUTTONDOWN, _MK_LBUTTON),
+                ("left", "mouse_up"): (_WM_LBUTTONUP, 0),
+                ("right", "mouse_down"): (_WM_RBUTTONDOWN, _MK_RBUTTON),
+                ("right", "mouse_up"): (_WM_RBUTTONUP, 0),
+                ("middle", "mouse_down"): (_WM_MBUTTONDOWN, _MK_MBUTTON),
+                ("middle", "mouse_up"): (_WM_MBUTTONUP, 0),
+            }
+            if (e.button, e.kind) not in msg_map:
+                raise ValueError(f"unknown mouse button {e.button!r}")
+            msg, wparam = msg_map[(e.button, e.kind)]
+            self._post_bg(hwnd, msg, wparam, lparam)
+            return
+        if e.kind == "scroll":
+            pos = (e.x, e.y) if e.x is not None and e.y is not None else self._bg_pointer
+            if pos is None:
+                raise OSError("Background scroll requires screen coordinates")
+            hwnd, _, _ = self._background_mouse_target(pos[0], pos[1])
+            per_line = _WHEEL_DELTA // _LINES_PER_NOTCH
+            if max(abs(e.dx), abs(e.dy)) * per_line > 32767:
+                raise ValueError("scroll distance exceeds Windows wheel range")
+            lparam = _point_lparam(math.floor(pos[0]), math.floor(pos[1]))
+            if e.dy:
+                self._post_bg(hwnd, _WM_MOUSEWHEEL, (int(e.dy * per_line) & 0xFFFF) << 16, lparam)
+            if e.dx:
+                self._post_bg(hwnd, _WM_MOUSEHWHEEL, (int(-e.dx * per_line) & 0xFFFF) << 16, lparam)
+            return
+        if e.kind in {"key_down", "key_up"}:
+            key = e.key or ""
+            if key in {"shift", "rightshift", "control", "rightcontrol", "option", "rightoption", "cmd", "rightcmd"}:
+                raise OSError("Modifier shortcuts require Drive mode; Background mode posts target window messages only.")
+            hwnd = self._background_key_hwnd()
+            if len(key) == 1 and key not in _VK:
+                if e.kind == "key_down":
+                    self._post_bg(hwnd, _WM_CHAR, ord(key), 1)
+                return
+            vk = self._virtual_key(key)
+            scan = int(self.user.MapVirtualKeyW(vk, 0)) & 0xFF if hasattr(self.user, "MapVirtualKeyW") else 0
+            msg = _WM_KEYDOWN if e.kind == "key_down" else _WM_KEYUP
+            self._post_bg(hwnd, msg, vk, _key_lparam(msg, scan, key in _EXTENDED_KEYS))
+            return
+        if e.kind == "unicode":
+            hwnd = self._background_key_hwnd()
+            text = (e.text or "").replace("\r\n", "\n")
+            for ch in text:
+                if ch in ("\n", "\r"):
+                    self._post_bg(hwnd, _WM_KEYDOWN, _VK["return"], _key_lparam(_WM_KEYDOWN, 0, False))
+                    self._post_bg(hwnd, _WM_KEYUP, _VK["return"], _key_lparam(_WM_KEYUP, 0, False))
+                elif ch == "\t":
+                    self._post_bg(hwnd, _WM_KEYDOWN, _VK["tab"], _key_lparam(_WM_KEYDOWN, 0, False))
+                    self._post_bg(hwnd, _WM_KEYUP, _VK["tab"], _key_lparam(_WM_KEYUP, 0, False))
+                else:
+                    raw = ch.encode("utf-16-le")
+                    for i in range(0, len(raw), 2):
+                        unit = raw[i] | (raw[i + 1] << 8)
+                        self._post_bg(hwnd, _WM_CHAR, unit, 1)
+            return
+        if e.kind == "sleep":
+            time.sleep(e.ms / 1000)
+            return
+        raise ValueError(f"unknown event kind {e.kind}")
+
     def post(self, e: OSEvent) -> None:
+        if self.background and self.target is not None:
+            self._post_background(e)
+            return
         # Always allow cleanup releases if another window takes focus mid-chord.
         if e.kind not in {"key_up", "mouse_up", "sleep"}:
             self._check_target()
@@ -227,11 +411,25 @@ class WindowsBackend:
                 self._send(_keyboard(code, 0, flags | _KEYUP))
                 self.down_codes.pop(key, None)
         elif e.kind == "unicode":
-            # KEYEVENTF_UNICODE sends UTF-16 units directly, including surrogate
-            # pairs. The clipboard and the user's active layout stay untouched.
-            raw = (e.text or "").encode("utf-16-le")
-            units = (C.c_uint16 * (len(raw) // 2)).from_buffer_copy(raw)
-            self._send(*(_keyboard(0, unit, flags) for unit in units for flags in (_UNICODE, _UNICODE | _KEYUP)))
+            # One character (surrogate pair kept together) per SendInput call,
+            # TYPE_GAP_S apart (upstream #939 / #1260). Also send VK_RETURN /
+            # VK_TAB explicitly when present so controls react reliably.
+            text = (e.text or "").replace("\r\n", "\n")
+            for n, ch in enumerate(text):
+                if n:
+                    if self.type_gap_s:
+                        time.sleep(self.type_gap_s)
+                    self._check_target()
+                if ch in ("\n", "\r"):
+                    code = _VK["return"]
+                    self._send(_keyboard(code, 0, 0), _keyboard(code, 0, _KEYUP))
+                elif ch == "\t":
+                    code = _VK["tab"]
+                    self._send(_keyboard(code, 0, 0), _keyboard(code, 0, _KEYUP))
+                else:
+                    raw = ch.encode("utf-16-le")
+                    units = (C.c_uint16 * (len(raw) // 2)).from_buffer_copy(raw)
+                    self._send(*(_keyboard(0, unit, flags) for unit in units for flags in (_UNICODE, _UNICODE | _KEYUP)))
         elif e.kind == "sleep":
             time.sleep(e.ms / 1000)
         else:

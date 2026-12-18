@@ -121,7 +121,12 @@ def run(monitor: UserInputMonitor) -> None:
             # PeekMessage dispatches the sent messages carrying hook callbacks.
             result = user.MsgWaitForMultipleObjectsEx(0, None, 100, 0x04FF, 0x04)  # QS_ALLINPUT, MWMO_INPUTAVAILABLE
             if result == 0xFFFFFFFF:  # WAIT_FAILED
-                raise C.WinError(C.get_last_error())
+                err = C.get_last_error()
+                monitor.error = f"Windows input monitor failed ({err})"
+                monitor.killswitch.trigger(monitor.error)
+                raise C.WinError(err)
             if result == 0 and user.PeekMessageW(C.byref(msg), None, 0, 0, 1):  # PM_REMOVE
                 if msg.message == 0x0012:  # WM_QUIT
-                    raise RuntimeError("input monitor message loop exited")
+                    monitor.error = "input monitor message loop exited"
+                    monitor.killswitch.trigger(monitor.error)
+                    raise RuntimeError(monitor.error)

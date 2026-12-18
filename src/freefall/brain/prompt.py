@@ -81,10 +81,16 @@ Direct app launching (faster and safer than searching the Start menu):
 launch "chrome" | launch "edge" | launch "explorer" | launch "notepad" | launch "calculator" | launch "settings" | launch "vscode"
 Prefer launch "app" over pressing win and typing an app name."""
 
+WINDOWS_RULES_PROMPT = """
+Windows execution notes:
+- Keep each `type "..."` line at 1000 characters or fewer (split longer text across multiple `type` lines).
+- In Background mode, modifier shortcuts (ctrl/alt/win) are unavailable and newly launched apps stay behind if locked to another window; switch to Drive mode if needed."""
+
 
 def system_prompt(space: str = "pixels", *, pointer: bool = False, windows: bool = False,
                   app_profile: str = "", overlay: bool = False, web: bool = False,
-                  guide_only: bool = False, os_launch: bool = False) -> str:
+                  guide_only: bool = False, os_launch: bool = False,
+                  background: bool = False) -> str:
     """The planner prompt in the coordinate space the model writes.
 
     pointer: add the `point "..."` line. Its instruction carries no
@@ -108,6 +114,10 @@ def system_prompt(space: str = "pixels", *, pointer: bool = False, windows: bool
     if space == "norm1000":
         prompt = prompt.replace("coordinates are pixels in the attached screenshot, origin top-left", GRID_NOTE)
     extra = ""
+    if windows:
+        extra += WINDOWS_RULES_PROMPT
+    if background:
+        extra += "\n- Background mode active: actions go directly to the bound window without moving the mouse cursor."
     if pointer:
         extra += POINT_PROMPT
     if overlay:

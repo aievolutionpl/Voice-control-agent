@@ -2,26 +2,57 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 from typing import Any, AsyncIterator
 from weakref import WeakKeyDictionary
 
 import httpx
 
-from .base import ProviderError, StreamTiming
+from ..redact import redact
+from .base import ProviderError, StreamTiming, parse_retry_after
 
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
+LOCAL_TIMEOUT = httpx.Timeout(connect=10.0, read=300.0, write=30.0, pool=10.0)
 USER_AGENT = "Voice-control-agent/0.5"
 
 _clients: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, httpx.AsyncClient]] = WeakKeyDictionary()
 
 
+def _is_loopback_host(host: str | None) -> bool:
+    if not host:
+        return False
+    h = host.strip("[]").lower()
+    if h == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+def timeout_for(url: str) -> httpx.Timeout:
+    try:
+        host = httpx.URL(url).host if url else None
+    except Exception:
+        return DEFAULT_TIMEOUT
+    return LOCAL_TIMEOUT if _is_loopback_host(host) else DEFAULT_TIMEOUT
+
+
 def client(base_url: str = "") -> httpx.AsyncClient:
-    """Reuse TLS sessions across turns, never across desktop workers or asyncio.run calls."""
+    """Reuse TLS sessions across turns, bypassing env proxies for loopback hosts."""
     pool = _clients.setdefault(asyncio.get_running_loop(), {})
     c = pool.get(base_url)
     if c is None or c.is_closed:
-        c = httpx.AsyncClient(timeout=DEFAULT_TIMEOUT, headers={"user-agent": USER_AGENT})
+        try:
+            host = httpx.URL(base_url).host if base_url else None
+        except Exception:
+            host = None
+        c = httpx.AsyncClient(
+            timeout=timeout_for(base_url),
+            headers={"user-agent": USER_AGENT},
+            trust_env=not _is_loopback_host(host),
+        )
         pool[base_url] = c
     return c
 
@@ -32,11 +63,9 @@ async def aclose_all() -> None:
 
 
 def redact_error(text: str, api_key: str | None, limit: int = 400) -> str:
-    """Redact before truncating so even a long message can't expose a key prefix."""
-    key = (api_key or "").strip()
-    if key:
-        text = text.replace(key, "[redacted]")
-    return text[:limit]
+    """Redact configured secrets before truncating."""
+    extra = (api_key.strip(),) if api_key and api_key.strip() else ()
+    return redact(text, extra=extra)[:limit]
 
 
 def _safe_error_text(body: bytes, limit: int = 400, *, api_key: str | None = None) -> str:
@@ -75,7 +104,11 @@ async def sse_json(
             body = await resp.aread()
             key = resp.request.headers.get("authorization", "").removeprefix("Bearer ")
             detail = _safe_error_text(body, api_key=key)
-            raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {detail}")
+            raise ProviderError(
+                f"HTTP {resp.status_code} from {httpx.URL(url).host}: {detail}",
+                status=resp.status_code,
+                retry_after=parse_retry_after(resp.headers.get("retry-after")),
+            )
         if chat_completions and resp.headers.get("content-type", "").lower().startswith("application/json"):
             # Some compatible gateways ignore stream=true. Accept a complete
             # JSON object, including an API error sent with HTTP status 200.

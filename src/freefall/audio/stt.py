@@ -91,22 +91,27 @@ class LocalWhisperTranscription:
         return _transcript(resp, "Local Whisper")
 
 
+KEYLESS_VENDORS = {"openai-compatible"}
+
+
 class OpenAITranscription:
     def __init__(self, model: str, api_key: str | None, base_url: str, vendor: str = "openai"):
         self.model = model
+        self.vendor = vendor
         self.name = f"{vendor}:{model}"
         self._key = api_key
         self.base_url = base_url.rstrip("/")
         self.last_ms = 0.0
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
-        if not self._key:
+        if not self._key and self.vendor not in KEYLESS_VENDORS:
             raise ProviderError("OpenAI-compatible STT requires an API key.")
+        headers = {"authorization": f"Bearer {self._key}"} if self._key else {}
         t0 = time.perf_counter()
         try:
             resp = await client(self.base_url).post(
                 f"{self.base_url}/audio/transcriptions",
-                headers={"authorization": f"Bearer {self._key}"},
+                headers=headers,
                 data={"model": self.model, "response_format": "json"},
                 files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
                 timeout=httpx.Timeout(30.0),
@@ -146,6 +151,17 @@ class OpenRouterTranscription(OpenAITranscription):
         return _transcript(resp, "OpenRouter")
 
 
+class SpeechOff(RuntimeError):
+    """Push-to-talk disabled when no local or named speech model is configured."""
+
+
+class OffSTT:
+    name = "off"
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        raise SpeechOff("Push to talk is off: choose a speech provider first.")
+
+
 class FakeSTT:
     def __init__(self, text: str = ""):
         self.text = text
@@ -165,6 +181,8 @@ def make_stt(spec: str, config: Config) -> STT:
     vendor, model = split_spec(spec)
     if vendor == "fake":
         return FakeSTT(model)
+    if vendor == "off":
+        return OffSTT()
     if vendor == "whisper":
         if model != "local":
             raise ValueError(f"Use {DEFAULT_WHISPER_STT} with a local whisper.cpp server.")

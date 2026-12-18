@@ -24,8 +24,19 @@ def _authorization(api_key: str | None) -> str:
     return f"Bearer {key}"
 
 
+REASONING_HEADROOM = 2048
+MANDATORY_REASONING = {"effort": "low", "exclude": True}
+
+
+def reasoning_mandatory(exc: ProviderError) -> bool:
+    """OpenRouter refused `reasoning: {enabled: false}` for this model."""
+    text = str(exc)
+    return text.startswith("HTTP 400 from ") and "reasoning is mandatory" in text.lower()
+
+
 class OpenRouterProvider(OpenAICompatibleProvider):
     vendor = "openrouter"
+    reasoning_required = False
 
     def __init__(self, model: str, api_key: str | None, base_url: str, *, budget_usd: float = 0):
         super().__init__(model, api_key, base_url)
@@ -81,7 +92,8 @@ class OpenRouterProvider(OpenAICompatibleProvider):
         }
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
-        p = super().payload(messages, images, max_tokens)
+        effective_tokens = max_tokens + REASONING_HEADROOM if self.reasoning_required else max_tokens
+        p = super().payload(messages, images, effective_tokens)
         model = self.model.partition(":")[0].lower()
         gpt6 = model == "openai/gpt-6" or model.startswith(("openai/gpt-6.", "openai/gpt-6-"))
         gpt5 = model.startswith("openai/gpt-5")
@@ -98,28 +110,45 @@ class OpenRouterProvider(OpenAICompatibleProvider):
             "moonshotai/kimi-",
             "deepseek/deepseek-v4",
         ))
-        if gpt6 or gpt5 or claude55:
+        if self.reasoning_required:
+            p.pop("temperature", None)
+            p["reasoning"] = dict(MANDATORY_REASONING)
+        elif gpt6 or gpt5 or claude55:
             # These families omit temperature. Several variants require thinking.
             p.pop("temperature", None)
             p["reasoning"] = {"effort": "low"}
-            if images and (model == "openai/gpt-6.3-astra" or model.startswith("openai/gpt-6.3-astra-")):
-                # OpenRouter's ChatContentImage carries detail inside image_url.
-                # Preserve the pixel grid of the already resized desktop frame.
-                p["verbosity"] = "low"
-                for part in p["messages"][-1]["content"]:
-                    if part["type"] == "image_url":
-                        part["image_url"]["detail"] = "original"
-            elif images and (gpt5 or claude55):
-                for part in p["messages"][-1]["content"]:
-                    if part["type"] == "image_url":
-                        part["image_url"].setdefault("detail", "high")
         else:
             p["reasoning"] = {"enabled": False}
-            if images and gui_vision:
-                for part in p["messages"][-1]["content"]:
-                    if part["type"] == "image_url":
-                        part["image_url"].setdefault("detail", "high")
+        p["usage"] = {"include": True}
+        if images and (model == "openai/gpt-6.3-astra" or model.startswith("openai/gpt-6.3-astra-")):
+            p["verbosity"] = "low"
+            for part in p["messages"][-1]["content"]:
+                if part["type"] == "image_url":
+                    part["image_url"]["detail"] = "original"
+        elif images and (gpt5 or claude55 or gui_vision):
+            for part in p["messages"][-1]["content"]:
+                if part["type"] == "image_url":
+                    part["image_url"].setdefault("detail", "high")
         return p
+
+    async def stream(
+        self,
+        messages: list[Message],
+        *,
+        images: Sequence[Frame] = (),
+        tools=(),
+        max_tokens: int = 800,
+    ):
+        try:
+            async for text in super().stream(messages, images=images, tools=tools, max_tokens=max_tokens):
+                yield text
+            return
+        except ProviderError as exc:
+            if self.reasoning_required or not reasoning_mandatory(exc):
+                raise
+        self.reasoning_required = True
+        async for text in super().stream(messages, images=images, tools=tools, max_tokens=max_tokens):
+            yield text
 
 
 async def _metadata(base_url: str, path: str, headers: dict[str, str]):

@@ -42,6 +42,7 @@ class Preferences:
     background_badge: bool = True
     cursor_spotlight: bool = True
     voice_auto_run: bool = False
+    windows_background: bool = False
 
 
 _CHOICES = {
