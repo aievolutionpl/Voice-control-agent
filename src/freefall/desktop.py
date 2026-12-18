@@ -247,8 +247,7 @@ class Desktop:
         root.bind("<Control-Shift-space>", lambda _: self.toggle_mini())
         root.bind("<Escape>", self.stop_audio)
         self.append("Ready. Try a shortcut or choose a voice connection in Talk.\n")
-        self.apply_pointer_spotlight()
-        self.root.after(30, self.poll)
+        self._poll_after: str | None = self.root.after(30, self.poll)
 
     def _header(self):
         header = self.header = tk.Frame(self.root, bg=DARK, padx=18, pady=12)
@@ -1482,6 +1481,9 @@ class Desktop:
                              not self.reduce.get(), status == "Speaking")
 
     def poll(self):
+        self._poll_after = None
+        if self.closing and self.stop is None:
+            return
         # Bound UI work per tick even when a transport flushes many deltas.
         for _ in range(100):
             if self.output.events.empty():
@@ -1498,9 +1500,11 @@ class Desktop:
                 if self.closing:
                     if self.hotkeys is not None:
                         self.hotkeys.stop()
-                    self.hud.close()
-                    self.overlay.destroy()
-                    self.root.destroy()
+                    for fn in (self.hud.close, self.overlay.destroy, self.root.quit, self.root.destroy):
+                        try:
+                            fn()
+                        except tk.TclError:
+                            pass
                     return
                 self.overlay.apply({"op": "clear_preview"})
                 self.overlay.apply({"op": "clear_cursors"})
@@ -1591,16 +1595,23 @@ class Desktop:
                     self.update_request()
                 self.append(kind.title() + "   ", kind)
                 self.append(value + "\n")
-        self._poll_pointer_spotlight()
-        self.animate()
-        interval = 28 if self.stop else 34 if self.cursor_spotlight.get() and not self.reduce.get() else 66 if self.page == "Start" and not self.reduce.get() else 110
-        self.root.after(interval, self.poll)
+        if self.closing and self.stop is None:
+            return
+        try:
+            self._poll_pointer_spotlight()
+            self.animate()
+            interval = 28 if self.stop else 34 if self.cursor_spotlight.get() and not self.reduce.get() else 66 if self.page == "Start" and not self.reduce.get() else 110
+            self._poll_after = self.root.after(interval, self.poll)
+        except tk.TclError:
+            self._poll_after = None
 
     def _run_voice_draft(self) -> None:
-        if self.stop is None and self.text():
+        if not self.closing and self.stop is None and self.text():
             self.start("run")
 
     def apply_pointer_spotlight(self) -> None:
+        if self.closing:
+            return
         if not self.cursor_spotlight.get():
             self._prev_pointer = None
             self._prev_pressed = False
@@ -1609,9 +1620,11 @@ class Desktop:
             self._poll_pointer_spotlight()
 
     def _poll_pointer_spotlight(self) -> None:
-        if not self.cursor_spotlight.get():
+        if self.closing or not self.cursor_spotlight.get():
             return
         try:
+            if not self.root.winfo_exists() or not self.root.winfo_viewable():
+                return
             x, y = capture_displays.cursor_position()
         except Exception:
             try:
@@ -1641,15 +1654,23 @@ class Desktop:
             self.refresh()
 
     def close(self):
+        self.closing = True
         if self.stop:
-            self.closing = True
             self.cancel_task()
         else:
+            if self._poll_after is not None:
+                try:
+                    self.root.after_cancel(self._poll_after)
+                except tk.TclError:
+                    pass
+                self._poll_after = None
             if self.hotkeys is not None:
                 self.hotkeys.stop()
-            self.hud.close()
-            self.overlay.destroy()
-            self.root.destroy()
+            for fn in (self.hud.close, self.overlay.destroy, self.root.quit, self.root.destroy):
+                try:
+                    fn()
+                except tk.TclError:
+                    pass
 
 
 def main():

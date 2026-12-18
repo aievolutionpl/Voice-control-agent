@@ -231,9 +231,9 @@ def _make_click_through(window: tk.Toplevel) -> None:
         user32 = C.WinDLL("user32")
         hwnd = window.winfo_id()
         hwnd = user32.GetAncestor(hwnd, 2) or hwnd
-        # GWL_EXSTYLE = -20; WS_EX_LAYERED = 0x80000; WS_EX_TRANSPARENT = 0x20; WS_EX_NOACTIVATE = 0x08000000
+        # GWL_EXSTYLE = -20; WS_EX_LAYERED = 0x80000; WS_EX_TRANSPARENT = 0x20; WS_EX_NOACTIVATE = 0x08000000; WS_EX_TOOLWINDOW = 0x80
         style = user32.GetWindowLongW(hwnd, -20)
-        user32.SetWindowLongW(hwnd, -20, style | 0x80000 | 0x20 | 0x08000000)
+        user32.SetWindowLongW(hwnd, -20, style | 0x80000 | 0x20 | 0x08000000 | 0x80)
     except Exception:
         pass
 
@@ -278,6 +278,7 @@ class ScreenOverlay:
         self._anim_after: str | None = None
         self._swarm_afters: list[str] = []
         self._last_tick = time.monotonic()
+        self._destroyed = False
 
     def _ensure_window(self, origin_x: int = 0, origin_y: int = 0, width: int | None = None, height: int | None = None):
         w = width or max(800, self.root.winfo_screenwidth())
@@ -308,6 +309,8 @@ class ScreenOverlay:
                 self.win.deiconify()
 
     def apply(self, event: dict) -> None:
+        if self._destroyed:
+            return
         self.state.apply(event)
         if not self.state.has_visuals():
             self.hide()
@@ -348,14 +351,14 @@ class ScreenOverlay:
         self._swarm_afters.clear()
 
     def _ensure_ticking(self) -> None:
-        if self._anim_after is not None:
+        if self._destroyed or self._anim_after is not None:
             return
         self._last_tick = time.monotonic()
         self._anim_after = self.root.after(32, self._tick)
 
     def _tick(self) -> None:
         self._anim_after = None
-        if self.win is None or not self.win.winfo_exists():
+        if self._destroyed or self.win is None or not self.win.winfo_exists():
             return
         now = time.monotonic()
         dt = now - self._last_tick
@@ -365,7 +368,7 @@ class ScreenOverlay:
             self.hide()
             return
         self._render()
-        if keep_going:
+        if keep_going and not self._destroyed:
             self._anim_after = self.root.after(32, self._tick)
 
     def hide(self) -> None:
@@ -390,6 +393,7 @@ class ScreenOverlay:
             self._render()
 
     def destroy(self) -> None:
+        self._destroyed = True
         self.cancel_swarm_demo()
         if self._anim_after is not None:
             try:
@@ -397,8 +401,12 @@ class ScreenOverlay:
             except Exception:
                 pass
             self._anim_after = None
-        if self.win is not None and self.win.winfo_exists():
-            self.win.destroy()
+        if self.win is not None:
+            try:
+                if self.win.winfo_exists():
+                    self.win.destroy()
+            except tk.TclError:
+                pass
         self.win = None
         self.canvas = None
 
