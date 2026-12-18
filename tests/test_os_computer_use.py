@@ -142,3 +142,17 @@ def test_preferences_and_i18n_new_flags():
     for key in ("chk.spotlight", "chk.voice_auto"):
         assert i18n.tr("en", key) != key
         assert i18n.tr("pl", key) != key
+
+
+def test_direct_launch_app_scoping():
+    from freefall.desktop import Desktop
+
+    # Explicit launch / Polish open commands match cleanly.
+    assert Desktop._direct_launch_app("openrouter", 'launch "chrome"')[0] == "chrome"
+    assert Desktop._direct_launch_app("openrouter", "Otwórz notatnik")[0] == "notepad"
+    assert Desktop._direct_launch_app("openai", "Uruchom kalkulator")[0] == "calculator"
+
+    # Generic English task "Open Notepad" goes to the configured agent (preserving Custom agent HTTPS check).
+    assert Desktop._direct_launch_app("openai-compatible", "Open Notepad") is None
+    assert Desktop._direct_launch_app("openai-compatible", 'launch "chrome"') is None
+    assert Desktop._direct_launch_app("openrouter", "Open Notepad") is None

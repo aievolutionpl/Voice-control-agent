@@ -989,7 +989,7 @@ class Desktop:
         route = select_model(vendor, self.text(), self.profile.get(), self.model.get(), app_profile=app_profile)
         if self.profile.get() != "Custom" and vendor in PRESETS:
             self.model.set(route.model)
-        direct_app = None if (demo or exact or target) else resolve_app(self.text())
+        direct_app = None if (demo or exact or target) else self._direct_launch_app(vendor, self.text())
         if demo:
             detail, info = "Offline demo   /   No API key required", "This example stays on your PC. No real input is sent."
         elif exact:
@@ -1232,6 +1232,18 @@ class Desktop:
         except (ProviderError, OSError) as exc:
             messagebox.showerror("Codex sign-in", str(exc))
 
+    @staticmethod
+    def _direct_launch_app(vendor: str, text: str):
+        if vendor == "openai-compatible":
+            return None
+        lower = text.strip().lower()
+        if not lower.startswith(("launch ", "open_app ", "start_app ", "uruchom ", "otwórz ", "otworz ", "odpal ")):
+            return None
+        cleaned = text.strip()
+        if lower.startswith(("launch ", "open_app ", "start_app ")):
+            cleaned = cleaned.split(None, 1)[1].strip(" \"'")
+        return resolve_app(cleaned)
+
     def make_job(self, kind, apply=False, *, request=None, target=None):
         vendor = self.provider()
         text = self.text() if request is None else request
@@ -1245,7 +1257,7 @@ class Desktop:
                 cfg = DesktopConfig("fake:demo", "", 0)
                 cfg.window_target = target
                 return Job("shortcut", cfg, text if (target or custom) else key, live)
-            if target is None and (app_spec := resolve_app(text)):
+            if target is None and (app_spec := self._direct_launch_app(vendor, text)):
                 return Job("launch_app", DesktopConfig("fake:demo", "", 0), app_spec[0], live)
             if vendor == "fake":
                 raise ValueError("Choose a model before the call for screen tasks, or try an exact shortcut.")
