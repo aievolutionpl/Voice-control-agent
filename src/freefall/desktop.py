@@ -1643,13 +1643,7 @@ class Desktop:
                 self.hero.welcome = True
                 self.stop = self.job = None
                 if self.closing:
-                    if self.hotkeys is not None:
-                        self.hotkeys.stop()
-                    for fn in (self.hud.close, self.overlay.destroy, self.root.quit, self.root.destroy):
-                        try:
-                            fn()
-                        except tk.TclError:
-                            pass
+                    self._shutdown()
                     return
                 self.overlay.apply({"op": "clear_preview"})
                 self.overlay.apply({"op": "clear_cursors"})
@@ -1805,26 +1799,32 @@ class Desktop:
             self.calls.reset()
             self.refresh()
 
+    def _shutdown(self):
+        for attr in ("_poll_after", "_auto_check_after"):
+            tid = getattr(self, attr, None)
+            if tid is not None:
+                try:
+                    self.root.after_cancel(tid)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        if self.hotkeys is not None:
+            try:
+                self.hotkeys.stop()
+            except Exception:
+                pass
+        for fn in (self.hud.close, self.overlay.destroy, self.root.withdraw, self.root.quit):
+            try:
+                fn()
+            except Exception:
+                pass
+
     def close(self):
         self.closing = True
         if self.stop:
             self.cancel_task()
         else:
-            for attr in ("_poll_after", "_auto_check_after"):
-                tid = getattr(self, attr, None)
-                if tid is not None:
-                    try:
-                        self.root.after_cancel(tid)
-                    except tk.TclError:
-                        pass
-                    setattr(self, attr, None)
-            if self.hotkeys is not None:
-                self.hotkeys.stop()
-            for fn in (self.hud.close, self.overlay.destroy, self.root.quit, self.root.destroy):
-                try:
-                    fn()
-                except tk.TclError:
-                    pass
+            self._shutdown()
 
 
 def main():
@@ -1833,7 +1833,14 @@ def main():
         ensure_dpi_awareness()
     root = tk.Tk()
     Desktop(root)
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        try:
+            if root.winfo_exists():
+                root.destroy()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":
