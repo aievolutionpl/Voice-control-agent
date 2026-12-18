@@ -452,6 +452,9 @@ class Brain:
         if cmd.verb == "web":
             await self._dispatch_web(cmd, timing, verdict)
             return
+        if cmd.verb == "launch":
+            await self._dispatch_launch(cmd, timing, verdict)
+            return
         self._emit_click_preview(cmd, frame)
         self._emit_agent_cursor(cmd, frame)
         res = await self.executor.execute(cmd, frame)
@@ -468,6 +471,29 @@ class Brain:
         if res.error:
             timing.extra["error"] = res.error
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
+        self._finish_timing(timing)
+
+    async def _dispatch_launch(self, cmd: Command, timing: ActionTiming, verdict: Verdict) -> None:
+        from ..os_tools import launch_app
+
+        app = cmd.args.get("text", "")
+        try:
+            msg = launch_app(app, dry_run=self.cfg.dry_run)
+            timing.dispatched_t = self.clock.now()
+            if not self.cfg.dry_run:
+                self._last_dispatch_t = timing.dispatched_t
+            status = "ok, simulated" if self.cfg.dry_run else "ok"
+            if verdict.action == "confirm":
+                status += ", would ask user" if self.cfg.dry_run else ""
+            self.confirmed.append(f"{cmd.as_written} ({status})")
+            self.feedback.append(msg)
+            self.print(f"  launch -> {msg}")
+        except Exception as exc:
+            timing.dispatched_t = self.clock.now()
+            timing.extra["error"] = str(exc)[:200]
+            self.confirmed.append(f"{cmd.as_written} (error: {exc})")
+            self.feedback.append(f"{cmd.as_written} failed: {exc}")
+        self._report(cmd, [], verdict, timing)
         self._finish_timing(timing)
 
     async def _dispatch_web(self, cmd: Command, timing: ActionTiming, verdict: Verdict) -> None:
@@ -690,6 +716,7 @@ class Brain:
             overlay=self.on_overlay is not None,
             web=bool(self.browser is not None or self.cfg.browser_cdp or self.cfg.app_profile == "Browser"),
             guide_only=self.cfg.guide_only,
+            os_launch=not self.cfg.guide_only,
         )
         # Keep per-frame control bounds out of notes and telemetry.
         messages = [Message("system", prompt), Message("user", f"{hint}\n{context}" if hint else context)]

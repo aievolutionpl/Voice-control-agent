@@ -73,13 +73,18 @@ Prefer web inspect/extract/click/tab over guessing pixel coordinates on long web
 
 GUIDE_ONLY_PROMPT = """
 TUTOR / GUIDE-ONLY MODE IS ACTIVE:
-- Do NOT emit click, double, drag, type, press, hold, or scroll commands.
+- Do NOT emit click, double, drag, type, press, hold, launch, or scroll commands.
 - Use highlight, arrow, annotate, clear_marks, inspect, web inspect/extract, and say to show the user where to act."""
+
+LAUNCH_PROMPT = """
+Direct app launching (faster and safer than searching the Start menu):
+launch "chrome" | launch "edge" | launch "explorer" | launch "notepad" | launch "calculator" | launch "settings" | launch "vscode"
+Prefer launch "app" over pressing win and typing an app name."""
 
 
 def system_prompt(space: str = "pixels", *, pointer: bool = False, windows: bool = False,
                   app_profile: str = "", overlay: bool = False, web: bool = False,
-                  guide_only: bool = False) -> str:
+                  guide_only: bool = False, os_launch: bool = False) -> str:
     """The planner prompt in the coordinate space the model writes.
 
     pointer: add the `point "..."` line. Its instruction carries no
@@ -107,6 +112,8 @@ def system_prompt(space: str = "pixels", *, pointer: bool = False, windows: bool
         extra += POINT_PROMPT
     if overlay:
         extra += OVERLAY_PROMPT
+    if os_launch:
+        extra += LAUNCH_PROMPT
     if web:
         extra += WEB_PROMPT
     if guide_only:

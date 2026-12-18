@@ -30,7 +30,7 @@ from .act.keys import MODIFIERS, normalize_key, parse_combo
 VERBS = {
     "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
     "wait", "inspect", "say", "done", "task", "note", "point",
-    "highlight", "arrow", "annotate", "clear_marks", "web",
+    "highlight", "arrow", "annotate", "clear_marks", "web", "launch",
 }
 VERB_ALIASES = {
     "doubleclick": "double", "double_click": "double", "dblclick": "double",
@@ -38,15 +38,15 @@ VERB_ALIASES = {
     "key": "press", "hotkey": "press", "keypress": "press", "sleep": "wait",
     "finish": "done", "write": "type",
     "draw_arrow": "arrow", "circle": "highlight", "clear": "clear_marks",
-    "browse": "web",
+    "browse": "web", "open_app": "launch", "start_app": "launch",
 }
 # Commands that change the outside world (used by safety and timing).
-MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll"}
+MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "launch"}
 POINTER = {"move", "click", "double", "drag", "scroll", "inspect", "highlight", "arrow", "annotate"}
 OVERLAY_VERBS = {"highlight", "arrow", "annotate", "clear_marks"}
 WEB_MUTATING = {"open", "search", "new_tab", "close_tab", "back", "forward", "reload", "tab", "click", "fill"}
 WEB_READONLY = {"inspect", "extract", "tabs", "scroll_to"}
-STRING_VERBS = {"type", "say", "done", "note", "point"}
+STRING_VERBS = {"type", "say", "done", "note", "point", "launch"}
 MAX_WAIT_MS = 10_000
 MAX_TYPE_CHARS = 2_000
 MAX_POINT_CHARS = 200
@@ -189,8 +189,8 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
             return bad("type needs text")
         if verb == "type" and len(text) > MAX_TYPE_CHARS:
             return bad(f"type text longer than {MAX_TYPE_CHARS} chars")
-        if verb == "point" and not (text.strip() and len(text) <= MAX_POINT_CHARS and text.isprintable()):
-            return bad(f"point needs one short instruction (1-{MAX_POINT_CHARS} printable chars)")
+        if verb in {"point", "launch"} and not (text.strip() and len(text) <= MAX_POINT_CHARS and text.isprintable()):
+            return bad(f"{verb} needs one short argument (1-{MAX_POINT_CHARS} printable chars)")
         return Command(verb, {"text": text}, raw, index)
 
     tokens = [t for t in re.split(r"[\s,]+", rest) if t]

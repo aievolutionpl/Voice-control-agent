@@ -17,11 +17,24 @@ _RATES_PER_M: dict[str, tuple[float, float]] = {
     "claude-haiku-5-5": (0.80, 4.00),
     "claude-sonnet-5-5": (3.00, 15.00),
     "claude-opus-5-5": (15.00, 75.00),
+    "claude-sonnet-5": (3.00, 15.00),
+    "claude-opus-5": (15.00, 75.00),
+    "claude-sonnet-4.5": (3.00, 15.00),
+    "claude-haiku-4.5": (1.00, 5.00),
+    "gpt-5.4": (2.50, 15.00),
+    "gpt-4o": (2.50, 10.00),
+    "gemini-2.5-pro": (1.25, 10.00),
+    "gemini-2.5-flash": (0.15, 0.60),
+    "qwen3-vl-32b-instruct": (0.40, 1.20),
+    "qwen2.5-vl-72b-instruct": (0.40, 1.20),
+    "ui-tars-1.5-7b": (0.15, 0.30),
 }
 
 
 def estimate_cost(model: str, input_tokens: int, output_tokens: int) -> float:
-    base = model.split("/", 1)[-1].lower()
+    if model.lower().endswith(":free"):
+        return 0.0
+    base = model.split("/", 1)[-1].split(":", 1)[0].lower()
     in_rate, out_rate = _RATES_PER_M.get(base, (0.0, 0.0))
     return (input_tokens * in_rate + output_tokens * out_rate) / 1_000_000
 

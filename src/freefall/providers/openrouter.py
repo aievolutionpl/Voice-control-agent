@@ -84,8 +84,18 @@ class OpenRouterProvider(OpenAICompatibleProvider):
         p = super().payload(messages, images, max_tokens)
         model = self.model.partition(":")[0].lower()
         gpt6 = model == "openai/gpt-6" or model.startswith(("openai/gpt-6.", "openai/gpt-6-"))
+        gpt54 = model == "openai/gpt-5.4" or model.startswith("openai/gpt-5.4-")
         claude55 = model.startswith("anthropic/claude-") and model.endswith("-5.5")
-        if gpt6 or claude55:
+        gui_vision = model.startswith((
+            "anthropic/claude-sonnet-5",
+            "anthropic/claude-opus-5",
+            "anthropic/claude-sonnet-4",
+            "anthropic/claude-haiku-4",
+            "bytedance/ui-tars",
+            "qwen/qwen3-vl",
+            "qwen/qwen2.5-vl",
+        ))
+        if gpt6 or gpt54 or claude55:
             # These families omit temperature. Several variants require thinking.
             p.pop("temperature", None)
             p["reasoning"] = {"effort": "low"}
@@ -96,8 +106,16 @@ class OpenRouterProvider(OpenAICompatibleProvider):
                 for part in p["messages"][-1]["content"]:
                     if part["type"] == "image_url":
                         part["image_url"]["detail"] = "original"
+            elif images and gpt54:
+                for part in p["messages"][-1]["content"]:
+                    if part["type"] == "image_url":
+                        part["image_url"].setdefault("detail", "high")
         else:
             p["reasoning"] = {"enabled": False}
+            if images and gui_vision:
+                for part in p["messages"][-1]["content"]:
+                    if part["type"] == "image_url":
+                        part["image_url"].setdefault("detail", "high")
         return p
 
 

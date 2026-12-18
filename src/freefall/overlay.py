@@ -59,12 +59,25 @@ class BackgroundStatus:
 
 
 @dataclass
+class PointerSpotlight:
+    visible: bool = False
+    x: float = 0.0
+    y: float = 0.0
+    target_x: float = 0.0
+    target_y: float = 0.0
+    ripple: float = 0.0
+    pressed: bool = False
+    initialized: bool = False
+
+
+@dataclass
 class OverlayState:
     """Pure, display-independent overlay state for tests and smooth 30fps Tk rendering."""
 
     marks: list[OverlayMark] = field(default_factory=list)
     cursors: dict[str, AgentCursor] = field(default_factory=dict)
     status: BackgroundStatus = field(default_factory=BackgroundStatus)
+    spotlight: PointerSpotlight = field(default_factory=PointerSpotlight)
     max_marks: int = 24
 
     def apply(self, event: dict, *, now: float | None = None) -> None:
@@ -82,6 +95,26 @@ class OverlayState:
             return
         if op == "clear_cursors":
             self.cursors.clear()
+            return
+        if op == "pointer":
+            visible = bool(event.get("visible", True))
+            self.spotlight.visible = visible
+            if not visible:
+                self.spotlight.ripple = 0.0
+                self.spotlight.pressed = False
+                return
+            tx = float(event.get("x", self.spotlight.target_x))
+            ty = float(event.get("y", self.spotlight.target_y))
+            if not self.spotlight.initialized:
+                self.spotlight.x = tx
+                self.spotlight.y = ty
+                self.spotlight.initialized = True
+            self.spotlight.target_x = tx
+            self.spotlight.target_y = ty
+            if "pressed" in event:
+                self.spotlight.pressed = bool(event["pressed"])
+            if event.get("click"):
+                self.spotlight.ripple = 1.0
             return
         if op == "bg_status":
             self.status.visible = bool(event.get("visible", False))
@@ -149,7 +182,7 @@ class OverlayState:
             self.marks = self.marks[-self.max_marks :]
 
     def step(self, dt_s: float) -> bool:
-        """Advance cursor interpolation, click ripples, and orb pulse. Return True while animating."""
+        """Advance cursor interpolation, click ripples, spotlight, and orb pulse. Return True while animating."""
         dt = max(0.001, min(0.25, float(dt_s)))
         alpha = min(1.0, dt * 15.0)
         animating = False
@@ -166,13 +199,28 @@ class OverlayState:
             if cur.ripple > 0.0:
                 cur.ripple = max(0.0, cur.ripple - dt * 2.2)
                 animating = True
+        sp = self.spotlight
+        if sp.visible:
+            sdx = sp.target_x - sp.x
+            sdy = sp.target_y - sp.y
+            s_alpha = min(1.0, dt * 24.0)
+            if abs(sdx) > 0.5 or abs(sdy) > 0.5:
+                sp.x += sdx * s_alpha
+                sp.y += sdy * s_alpha
+                animating = True
+            else:
+                sp.x = sp.target_x
+                sp.y = sp.target_y
+            if sp.ripple > 0.0:
+                sp.ripple = max(0.0, sp.ripple - dt * 2.6)
+                animating = True
         if self.status.visible:
             self.status.pulse = (self.status.pulse + dt * 3.4) % (math.pi * 2)
             animating = True
         return animating
 
     def has_visuals(self) -> bool:
-        return bool(self.marks or self.cursors or self.status.visible)
+        return bool(self.marks or self.cursors or self.status.visible or self.spotlight.visible)
 
 
 def _make_click_through(window: tk.Toplevel) -> None:
@@ -234,9 +282,10 @@ class ScreenOverlay:
     def _ensure_window(self, origin_x: int = 0, origin_y: int = 0, width: int | None = None, height: int | None = None):
         w = width or max(800, self.root.winfo_screenwidth())
         h = height or max(600, self.root.winfo_screenheight())
-        self._origin = (origin_x, origin_y)
-        self._size = (w, h)
+        geom = f"{w}x{h}+{origin_x}+{origin_y}"
         if self.win is None or not self.win.winfo_exists():
+            self._origin = (origin_x, origin_y)
+            self._size = (w, h)
             win = self.win = tk.Toplevel(self.root)
             win.overrideredirect(True)
             win.attributes("-topmost", True)
@@ -247,12 +296,16 @@ class ScreenOverlay:
             win.configure(bg=TRANSPARENT_KEY)
             self.canvas = tk.Canvas(win, bg=TRANSPARENT_KEY, highlightthickness=0, bd=0)
             self.canvas.pack(fill="both", expand=True)
-            win.geometry(f"{w}x{h}+{origin_x}+{origin_y}")
+            win.geometry(geom)
             win.update_idletasks()
             _make_click_through(win)
         else:
-            self.win.geometry(f"{w}x{h}+{origin_x}+{origin_y}")
-            self.win.deiconify()
+            if (origin_x, origin_y) != self._origin or (w, h) != self._size:
+                self._origin = (origin_x, origin_y)
+                self._size = (w, h)
+                self.win.geometry(geom)
+            if str(self.win.state()) == "withdrawn":
+                self.win.deiconify()
 
     def apply(self, event: dict) -> None:
         self.state.apply(event)
@@ -380,11 +433,31 @@ class ScreenOverlay:
                 if mark.text:
                     self._draw_pill(c, cx + 18, cy - 10, mark.text, mark.color)
 
+        if self.state.spotlight.visible:
+            self._draw_pointer_spotlight(c, self.state.spotlight, ox, oy)
+
         for cur in self.state.cursors.values():
             self._draw_cursor(c, cur, ox, oy)
 
         if self.state.status.visible:
             self._draw_background_badge(c, self.state.status)
+
+    def _draw_pointer_spotlight(self, c: tk.Canvas, sp: PointerSpotlight, ox: int, oy: int) -> None:
+        px, py = sp.x - ox, sp.y - oy
+        color = ACCENT_AMBER if sp.pressed else ACCENT_CYAN
+        r_outer = 18 if not sp.pressed else 14
+        c.create_oval(px - r_outer, py - r_outer, px + r_outer, py + r_outer, outline=color, width=2)
+        c.create_oval(px - 22, py - 22, px + 22, py + 22, outline=ACCENT_BLUE, width=1)
+        # Non-obstructing cardinal ticks leaving the exact cursor tip open.
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            c.create_line(px + dx * 10, py + dy * 10, px + dx * 16, py + dy * 16, fill=color, width=2)
+        if sp.ripple > 0.0:
+            prog = 1.0 - sp.ripple
+            r1 = 12 + prog * 34
+            r2 = 7 + prog * 22
+            c.create_oval(px - r1, py - r1, px + r1, py + r1, outline=ACCENT_AMBER, width=2)
+            c.create_oval(px - r2, py - r2, px + r2, py + r2, outline="#ffffff", width=2)
+        self._draw_pill(c, int(px + 20), int(py + 18), f"{int(sp.x)}, {int(sp.y)}", color, font_size=8)
 
     def _draw_cursor(self, c: tk.Canvas, cur: AgentCursor, ox: int, oy: int) -> None:
         cx, cy = cur.x - ox, cur.y - oy
@@ -549,6 +622,13 @@ class SkydiveHUD:
         speed_box.pack(side="left")
         self.swarm_btn = ttk.Button(bot, text="3-Agent Swarm", command=self.desk.play_swarm_demo)
         self.swarm_btn.pack(side="left", padx=(6, 0))
+        if hasattr(self.desk, "cursor_spotlight"):
+            ttk.Checkbutton(
+                bot,
+                text="Cursor",
+                variable=self.desk.cursor_spotlight,
+                command=self.desk.apply_pointer_spotlight,
+            ).pack(side="left", padx=(6, 0))
         self.clear_btn = ttk.Button(bot, text="Clear marks", command=self.desk.clear_overlay)
         self.clear_btn.pack(side="right", padx=(4, 0))
         self.stop_btn = ttk.Button(bot, text="Stop", style="Alert.TButton", command=self.desk.cancel_task)

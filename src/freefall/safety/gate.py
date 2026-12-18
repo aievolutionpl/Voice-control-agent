@@ -127,6 +127,15 @@ class SafetyGate:
                     return Verdict("deny", "unsupported control character")
                 if any(c in text for c in "\r\n\t"):
                     return Verdict("confirm", "typing Enter or Tab may submit or change focus")
+        if cmd.verb == "launch":
+            from ..os_tools import resolve_app
+
+            spec = resolve_app(cmd.args.get("text", ""))
+            if spec is None:
+                return Verdict("deny", "only allowlisted desktop apps can be launched")
+            if spec[0] == "terminal":
+                return Verdict("confirm", "launching terminal shell")
+            return None
         if cmd.verb == "drag" or (cmd.verb == "hold" and cmd.args["key"] != "mouse"):
             return Verdict("confirm", "persistent input or drag")
         if cmd.verb == "press":
@@ -185,7 +194,7 @@ class SafetyGate:
         if v is not None and v.action == "deny":
             return v
         web_mut = cmd.verb == "web" and cmd.args.get("op") in WEB_MUTATING
-        if self.confirm_every and v is None and (cmd.verb in CHECK_VERBS | {"move", "scroll", "hold"} or web_mut):
+        if self.confirm_every and v is None and (cmd.verb in CHECK_VERBS | {"move", "scroll", "hold", "launch"} or web_mut):
             return Verdict("confirm", "manual approval for each action")
         if v is None and self.needs_risk_check(cmd):
             score, ms, backend = await self.risk(cmd, frame, context)

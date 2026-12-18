@@ -158,6 +158,12 @@ class Job:
             ok = await run_action(self.text, live=self.live, stop=stop, emit=log,
                                   target=getattr(self.cfg, "window_target", None))
             return ("Sent" if self.live else "Previewed") if ok else "Not sent"
+        if self.kind == "launch_app":
+            from .os_tools import launch_app
+
+            msg = launch_app(self.text, dry_run=not self.live)
+            log(msg)
+            return "Launched" if self.live else "Previewed"
         if self.kind == "team":
             from .team import team_plan
             role_slots = [

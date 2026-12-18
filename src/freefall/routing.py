@@ -34,6 +34,53 @@ PROVIDERS = {
     "LM Studio": "lmstudio:local-model",
     "Custom agent": "openai-compatible:local-model",
 }
+OPENROUTER_COMPUTER_USE_MODELS: tuple[str, ...] = (
+    *PRESETS["openrouter"],
+    "anthropic/claude-sonnet-5",
+    "anthropic/claude-opus-5",
+    "anthropic/claude-sonnet-4.5",
+    "anthropic/claude-haiku-4.5",
+    "openai/gpt-5.4",
+    "openai/gpt-4o",
+    "bytedance/ui-tars-1.5-7b",
+    "qwen/qwen3-vl-32b-instruct",
+    "qwen/qwen2.5-vl-72b-instruct",
+    "qwen/qwen2.5-vl-7b-instruct:free",
+    "google/gemini-2.5-pro",
+    "google/gemini-2.5-flash",
+)
+OPENROUTER_MODEL_NOTES: dict[str, str] = {
+    "anthropic/claude-sonnet-5": "Computer Use · strong GUI clicking, multi-step OS & browser control.",
+    "anthropic/claude-opus-5": "Computer Use Flagship · highest accuracy for complex desktop tasks.",
+    "anthropic/claude-sonnet-4.5": "Computer Use · reliable GUI navigation and coding flows.",
+    "anthropic/claude-haiku-4.5": "Fast Vision · responsive quick GUI steps.",
+    "openai/gpt-5.4": "Flagship Vision · crisp UI reading and multi-step planning.",
+    "openai/gpt-4o": "Multimodal Vision · broad compatibility and steady GUI speed.",
+    "bytedance/ui-tars-1.5-7b": "Dedicated GUI Agent · trained specifically for desktop Computer Use.",
+    "qwen/qwen3-vl-32b-instruct": "GUI Vision · strong UI coordinate grounding and OCR.",
+    "qwen/qwen2.5-vl-72b-instruct": "Large Vision VL · detailed screen & document parsing.",
+    "qwen/qwen2.5-vl-7b-instruct:free": "Free Vision Tier · test OpenRouter Computer Use at zero token cost.",
+    "google/gemini-2.5-pro": "Large Context Vision · deep UI + browser page comprehension.",
+    "google/gemini-2.5-flash": "Ultra-Fast Vision · low-latency interactive control.",
+}
+
+
+def prioritize_openrouter_models(available: list[str] | tuple[str, ...] | None) -> list[str]:
+    """Return OpenRouter models with curated computer-use models first.
+
+    When *available* is None (before clicking Check API), return the curated
+    computer-use list. When *available* is a live catalog from the API, return
+    only the models present in *available*, ordering curated computer-use slugs
+    first while preserving exact membership.
+    """
+    if available is None:
+        return list(OPENROUTER_COMPUTER_USE_MODELS)
+    rank = {slug: i for i, slug in enumerate(OPENROUTER_COMPUTER_USE_MODELS)}
+    indexed = list(enumerate(available))
+    indexed.sort(key=lambda item: (0, rank[item[1]]) if item[1] in rank else (1, item[0]))
+    return [slug for _, slug in indexed]
+
+
 _COMPLEX = re.compile(
     r"\b(?:compare|verify|reconcile|spreadsheet|excel|invoice|analyse|analyze|debug|then|"
     r"crop|trim|adjust|export|delete|replace|"

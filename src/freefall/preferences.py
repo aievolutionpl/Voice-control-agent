@@ -40,6 +40,8 @@ class Preferences:
     cdp_port: int = 9222
     show_cursors: bool = True
     background_badge: bool = True
+    cursor_spotlight: bool = True
+    voice_auto_run: bool = False
 
 
 _CHOICES = {

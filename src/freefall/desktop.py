@@ -20,6 +20,7 @@ from .audio.conversation import MODELS as REALTIME_MODELS, VOICES
 from .audio.gpt_live import MODEL as GPT_LIVE, VOICES as LIVE_VOICES
 from .browser_cdp import BrowserError, find_browser_executable, launch_debug_browser
 from .call_controls import CHAT, CallControls
+from .capture import displays as capture_displays
 from .cli import KEY_ENV_FOR, _vendor_has_key
 from .config import split_spec
 from .connections import DECIDERS, DesktopConfig
@@ -28,10 +29,21 @@ from .desktop_jobs import Job, Output
 from .hotkeys import GlobalHotkeys
 from .i18n import LANGUAGE_NAMES, LANGUAGES, tr
 from .keystore import clear_all_secrets, is_supported as keystore_supported, load_secret, save_secret
+from .os_tools import resolve_app
 from .overlay import ScreenOverlay, SkydiveHUD
 from .preferences import Preferences, clear_history, load_preferences, recent_tasks, remember_task, save_preferences
 from .quick_actions import ACTIONS, QuickAction, exact_action, window_action
-from .routing import PRESETS, PROFILES, PROVIDERS, apply_profile, profiles_for, select_model
+from .routing import (
+    OPENROUTER_COMPUTER_USE_MODELS,
+    OPENROUTER_MODEL_NOTES,
+    PRESETS,
+    PROFILES,
+    PROVIDERS,
+    apply_profile,
+    prioritize_openrouter_models,
+    profiles_for,
+    select_model,
+)
 from .safety import KillSwitch
 from .signal_view import Signal
 from .ui_dialogs import open_history_dialog, open_workflows_dialog
@@ -183,6 +195,10 @@ class Desktop:
         self.cdp_port_var = tk.StringVar(value=str(p.cdp_port))
         self.show_cursors = tk.BooleanVar(value=p.show_cursors)
         self.background_badge = tk.BooleanVar(value=p.background_badge)
+        self.cursor_spotlight = tk.BooleanVar(value=p.cursor_spotlight)
+        self.voice_auto_run = tk.BooleanVar(value=p.voice_auto_run)
+        self._prev_pointer: tuple[int, int] | None = None
+        self._prev_pressed = False
         self.usage_text = tk.StringVar(value="")
         self.local_stt = tk.BooleanVar(value=p.local_stt)
         self.voice = tk.StringVar(value=p.voice)
@@ -231,6 +247,7 @@ class Desktop:
         root.bind("<Control-Shift-space>", lambda _: self.toggle_mini())
         root.bind("<Escape>", self.stop_audio)
         self.append("Ready. Try a shortcut or choose a voice connection in Talk.\n")
+        self.apply_pointer_spotlight()
         self.root.after(30, self.poll)
 
     def _header(self):
@@ -426,6 +443,12 @@ class Desktop:
         self.whisper = ttk.Checkbutton(page, text="Use local whisper.cpp for dictation and selected-model chat",
                                        variable=self.local_stt, command=self.refresh)
         self.whisper.pack(anchor="w", pady=2)
+        self.voice_auto_chk = ttk.Checkbutton(
+            page,
+            text="Hands-free: auto-run task right after voice dictation",
+            variable=self.voice_auto_run,
+        )
+        self.voice_auto_chk.pack(anchor="w", pady=2)
         self.audio_info = label(page, mini=True, wraplength=520)
         self.audio_info.pack(anchor="w", pady=3)
         self.captions = ttk.Label(page, textvariable=self.caption, style="Card.TLabel",
@@ -535,6 +558,13 @@ class Desktop:
             variable=self.background_badge,
         )
         self.bg_badge_chk.pack(anchor="w")
+        self.spotlight_chk = ttk.Checkbutton(
+            page,
+            text="Always show live mouse cursor spotlight & click rings",
+            variable=self.cursor_spotlight,
+            command=self.apply_pointer_spotlight,
+        )
+        self.spotlight_chk.pack(anchor="w")
         for title, var in (("Ask before every pointer or keyboard action", self.confirm),
                            ("Use native Windows control positions when available", self.hints),
                            ("Keep this panel on top", self.pin),
@@ -692,6 +722,8 @@ class Desktop:
         self.hotkeys_chk.configure(text=tr(lang, "chk.hotkeys"))
         self.cursors_chk.configure(text=tr(lang, "chk.cursors"))
         self.bg_badge_chk.configure(text=tr(lang, "chk.bg_badge"))
+        self.spotlight_chk.configure(text=tr(lang, "chk.spotlight"))
+        self.voice_auto_chk.configure(text=tr(lang, "chk.voice_auto"))
         self.save_keys_chk.configure(text=tr(lang, "chk.keys"))
         self.mic.configure(text=tr(lang, "btn.dictate_local" if self.local_stt.get() else "btn.dictate"))
         self.hud.apply_language(lang)
@@ -835,6 +867,8 @@ class Desktop:
                         cdp_port=self._cdp_port(),
                         show_cursors=self.show_cursors.get(),
                         background_badge=self.background_badge.get(),
+                        cursor_spotlight=self.cursor_spotlight.get(),
+                        voice_auto_run=self.voice_auto_run.get(),
                         **self.limits())
         try:
             save_preferences(p)
@@ -898,6 +932,12 @@ class Desktop:
         self.refresh()
 
     def model_changed(self, event=None):
+        if event is not None:
+            vendor = self.provider()
+            chosen = self.model.get().strip()
+            if vendor in PRESETS and chosen and chosen not in PRESETS[vendor]:
+                self.profile.set("Custom")
+                self.model_box.configure(state="normal")
         self.live.set(False)
         self.update_mode()
 
@@ -906,6 +946,28 @@ class Desktop:
 
     def display_name(self, target):
         return "window's monitor" if target and self.screens.current() == 0 else self.display.get()
+
+    def _update_model_note(self):
+        if not hasattr(self, "model_note"):
+            return
+        vendor = self.provider()
+        jev = self.decision.get() == "TypeSafe Jev"
+        notes = {
+            "codex": "Requires the official Codex CLI and an eligible ChatGPT plan. Voice API usage is billed separately.",
+            "ollama": "Start Ollama locally and enter the name of an installed vision model.",
+            "lmstudio": "Start the local server in LM Studio and enter the loaded vision model ID.",
+            "fake": "Pick a provider for your own tasks. Shortcuts work offline with no key.",
+            "openrouter": "Curated Computer-Use models listed by default. Check API verifies your key and fetches full catalog.",
+            "openai-compatible": "Use a trusted Chat Completions server. Remote servers require HTTPS.",
+        }
+        chosen = self.model.get().strip().removeprefix("openrouter:")
+        if vendor == "openrouter" and chosen in OPENROUTER_MODEL_NOTES:
+            note = f"{chosen} — {OPENROUTER_MODEL_NOTES[chosen]}"
+        else:
+            note = notes.get(vendor, "Choose Auto for task-based routing, or Custom to enter a vision model ID.")
+        if jev:
+            note += " TypeSafe Jev may receive text and images. In Auto, Jev can also select Fast."
+        self.model_note.configure(text=note)
 
     def update_mode(self):
         lang = LANGUAGES.get(self.language_name.get(), "en")
@@ -927,11 +989,15 @@ class Desktop:
         route = select_model(vendor, self.text(), self.profile.get(), self.model.get(), app_profile=app_profile)
         if self.profile.get() != "Custom" and vendor in PRESETS:
             self.model.set(route.model)
+        direct_app = None if (demo or exact or target) else resolve_app(self.text())
         if demo:
             detail, info = "Offline demo   /   No API key required", "This example stays on your PC. No real input is sent."
         elif exact:
             detail = f"Local shortcut   /   {exact.label}   ·   {exact.shortcut}"
             info = "Exact match. No screenshot or model request for this shortcut."
+        elif direct_app:
+            detail = f"Direct OS launch   /   {direct_app[1]}"
+            info = "Allowlisted local application launcher. No screenshot or model request needed."
         else:
             detail = f"{route.profile}   /   {route.model}   ·   {self.decision.get()}"
             if self.guide_only.get():
@@ -948,6 +1014,7 @@ class Desktop:
                 info += " Jev may receive text and images."
         self.privacy.set(info)
         self.route_text.set(detail)
+        self._update_model_note()
         self.run.configure(
             text=tr(lang, "btn.run_demo") if demo else tr(lang, "btn.run_once") if live else tr(lang, "btn.preview"),
             style="Alert.TButton" if live else "Primary.TButton",
@@ -1004,7 +1071,9 @@ class Desktop:
         self.profiles.configure(values=profiles)
         if self.profile.get() not in profiles:
             self.profile.set("Custom" if self.profile.get() == "Astra" else profiles[0])
-        self.model_box.configure(values=(self.router_models or []) if router else PRESETS.get(vendor, []))
+        self.model_box.configure(
+            values=prioritize_openrouter_models(self.router_models) if router else PRESETS.get(vendor, [])
+        )
         for widget in (self.check, self.login, self.account, self.key_box.master, self.address_row):
             widget.pack_forget()
         if codex:
@@ -1016,18 +1085,7 @@ class Desktop:
                 self.check.pack(side="right", anchor="s", padx=(0, 8))
         if custom:
             self.address_row.pack(before=self.model_note, fill="x")
-        notes = {
-            "codex": "Requires the official Codex CLI and an eligible ChatGPT plan. Voice API usage is billed separately.",
-            "ollama": "Start Ollama locally and enter the name of an installed vision model.",
-            "lmstudio": "Start the local server in LM Studio and enter the loaded vision model ID.",
-            "fake": "Pick a provider for your own tasks. Shortcuts work offline with no key.",
-            "openrouter": "Check API verifies the key and lists vision models without sending a screenshot.",
-            "openai-compatible": "Use a trusted Chat Completions server. Remote servers require HTTPS.",
-        }
-        note = notes.get(vendor, "Choose Auto for task-based routing, or Custom to enter a vision model ID.")
-        if jev:
-            note += " TypeSafe Jev may receive text and images. In Auto, Jev can also select Fast."
-        self.model_note.configure(text=note)
+        self._update_model_note()
         self.suggest_note.configure(text="Jev can suggest a shortcut from this text. Review it before running."
                                    if jev else "Matches short English or Polish requests locally. Enable Jev in Models for suggestions.")
         self.voice_field.configure(textvariable=self.key if vendor == "openai" else self.voice_key)
@@ -1063,6 +1121,7 @@ class Desktop:
             self.mini_work.pack(side="left", before=self.mini_call)
             self.voice_row.pack_forget()
             self.whisper.pack_forget()
+            self.voice_auto_chk.pack_forget()
             self.captions.pack(before=self.call_row, fill="x", padx=(0, 8), pady=5)
         else:
             self.work.pack_forget()
@@ -1071,6 +1130,7 @@ class Desktop:
             self.mini_dictate.pack(side="left", before=self.mini_call)
             self.captions.pack_forget()
             self.whisper.pack(before=self.audio_info, anchor="w", pady=2)
+            self.voice_auto_chk.pack(before=self.audio_info, anchor="w", pady=2)
             self.voice_options.pack(fill="x", pady=1)
             if demo and kind == "gpt_live":
                 self.link_openai.pack(side="left", padx=6)
@@ -1185,6 +1245,8 @@ class Desktop:
                 cfg = DesktopConfig("fake:demo", "", 0)
                 cfg.window_target = target
                 return Job("shortcut", cfg, text if (target or custom) else key, live)
+            if target is None and (app_spec := resolve_app(text)):
+                return Job("launch_app", DesktopConfig("fake:demo", "", 0), app_spec[0], live)
             if vendor == "fake":
                 raise ValueError("Choose a model before the call for screen tasks, or try an exact shortcut.")
         if kind == "shortcut":
@@ -1258,6 +1320,10 @@ class Desktop:
             name = window.label if window else "the foreground desktop"
             if job.kind == "shortcut":
                 target = f"Send {Desktop.action_for(job).shortcut} to {name}?"
+            elif job.kind == "launch_app":
+                spec = resolve_app(job.text)
+                app_name = spec[1] if spec else job.text
+                target = f"Launch {app_name} on this computer?"
             elif getattr(cfg, "guide_only", False):
                 target = f"Let {cfg.provider} guide you on {name} (Tutor mode — draws marks only, no clicks or typing)?"
             elif window and getattr(cfg, "window_mask", True):
@@ -1494,6 +1560,8 @@ class Desktop:
                     self.toggle_mini()
                 self.set_task(value)
                 self.show("Task")
+                if self.voice_auto_run.get() and self.provider() != "fake":
+                    self.root.after(90, self._run_voice_draft)
             elif kind == "shortcut":
                 self.pick_shortcut(value)
                 self.append(f"Suggested {ACTIONS[value].label}. Nothing was sent.\n")
@@ -1511,8 +1579,46 @@ class Desktop:
                     self.update_request()
                 self.append(kind.title() + "   ", kind)
                 self.append(value + "\n")
+        self._poll_pointer_spotlight()
         self.animate()
-        self.root.after(28 if self.stop else 66 if self.page == "Start" and not self.reduce.get() else 110, self.poll)
+        interval = 28 if self.stop else 34 if self.cursor_spotlight.get() and not self.reduce.get() else 66 if self.page == "Start" and not self.reduce.get() else 110
+        self.root.after(interval, self.poll)
+
+    def _run_voice_draft(self) -> None:
+        if self.stop is None and self.text():
+            self.start("run")
+
+    def apply_pointer_spotlight(self) -> None:
+        if not self.cursor_spotlight.get():
+            self._prev_pointer = None
+            self._prev_pressed = False
+            self.overlay.apply({"op": "pointer", "visible": False})
+        else:
+            self._poll_pointer_spotlight()
+
+    def _poll_pointer_spotlight(self) -> None:
+        if not self.cursor_spotlight.get():
+            return
+        try:
+            x, y = capture_displays.cursor_position()
+        except Exception:
+            try:
+                x, y = self.root.winfo_pointerxy()
+            except Exception:
+                return
+        pressed = False
+        if sys.platform == "win32":
+            try:
+                user32 = C.WinDLL("user32")
+                pressed = bool(user32.GetAsyncKeyState(0x01) & 0x8000)
+            except Exception:
+                pressed = False
+        pos = (int(x), int(y))
+        click = pressed and not self._prev_pressed
+        if pos != self._prev_pointer or pressed != self._prev_pressed or not self.overlay.state.spotlight.visible:
+            self._prev_pointer = pos
+            self._prev_pressed = pressed
+            self.overlay.apply({"op": "pointer", "visible": True, "x": pos[0], "y": pos[1], "pressed": pressed, "click": click})
 
     def cancel_task(self):
         if self.stop:
